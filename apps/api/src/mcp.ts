@@ -1,0 +1,311 @@
+import { Router } from "express";
+import {
+  requireBearerAuth,
+  type OAuthTokenVerifier,
+} from "@modelcontextprotocol/express";
+import { toNodeHandler } from "@modelcontextprotocol/node";
+import {
+  createMcpHandler,
+  McpServer,
+  OAuthError,
+  OAuthErrorCode,
+  type AuthInfo,
+} from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
+import {
+  UnauthorizedTokenError,
+  type AuthService,
+} from "./services/auth.js";
+import type { createCommerceServices } from "./services/commerce.js";
+import type { createOrderServices } from "./services/orders.js";
+
+type CommerceServices = ReturnType<typeof createCommerceServices>;
+type OrderServices = ReturnType<typeof createOrderServices>;
+
+export interface McpServices {
+  commerce: CommerceServices;
+  orders: OrderServices;
+}
+
+const restaurantSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  city: z.string(),
+  cuisine: z.string(),
+  rating: z.number(),
+  price_band: z.number(),
+  eta_minutes: z.number(),
+}).strict();
+
+const menuDishSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  veg_type: z.enum(["veg", "egg", "nonveg"]),
+  jain_friendly: z.boolean(),
+  spice_level: z.number(),
+  allergens: z.array(z.string()),
+  price: z.number(),
+  prep_minutes: z.number(),
+  rating: z.number(),
+}).strict();
+
+const menuSchema = z.object({
+  restaurant: z.object({
+    id: z.string(),
+    name: z.string(),
+    city: z.string(),
+    cuisine: z.string(),
+    rating: z.number(),
+    open_hours: z.string(),
+    is_open: z.boolean(),
+    price_band: z.number(),
+  }).strict(),
+  dishes: z.array(menuDishSchema),
+}).strict();
+
+const cartSchema = z.object({
+  restaurantId: z.string().nullable(),
+  items: z.array(z.object({
+    dishId: z.string(),
+    name: z.string(),
+    quantity: z.number(),
+    unitPrice: z.number(),
+    subtotal: z.number(),
+  }).strict()),
+  total: z.number(),
+}).strict();
+
+const previewSchema = z.object({
+  confirmationId: z.string(),
+  cartRevision: z.number(),
+  total: z.number(),
+  expiresAt: z.string(),
+  requiresHighValueConfirmation: z.boolean(),
+  items: z.array(z.object({
+    dishId: z.string(),
+    name: z.string(),
+    quantity: z.number(),
+    unitPrice: z.number(),
+    subtotal: z.number(),
+  }).strict()),
+}).strict();
+
+const orderSchema = z.object({
+  id: z.string(),
+  confirmationId: z.string(),
+  status: z.enum([
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+    "CANCELLED",
+  ]),
+  total: z.number(),
+  createdAt: z.string(),
+  items: z.array(z.object({
+    dishId: z.string(),
+    name: z.string(),
+    quantity: z.number(),
+    unitPrice: z.number(),
+    subtotal: z.number(),
+  }).strict()),
+}).strict();
+
+function registerTools(server: McpServer, userId: string, services: McpServices): void {
+  server.registerTool(
+    "search_restaurants",
+    {
+      description: "Search open restaurants in the user's city using cuisine, diet-safe menu, price, rating, spice, and ETA filters.",
+      inputSchema: z.object({
+        cuisine: z.string().trim().min(1).max(100).optional(),
+        veg: z.boolean().optional(),
+        minPrice: z.number().finite().nonnegative().optional(),
+        maxPrice: z.number().finite().nonnegative().optional(),
+        minRating: z.number().finite().min(0).max(5).optional(),
+        maxSpiceLevel: z.number().int().min(0).max(5).optional(),
+        maxEtaMinutes: z.number().finite().nonnegative().optional(),
+      }).strict(),
+      outputSchema: z.object({
+        restaurants: z.array(restaurantSchema),
+      }).strict(),
+    },
+    async (filters) => ({
+      structuredContent: {
+        restaurants: await services.commerce.searchRestaurants(userId, filters),
+      },
+    }),
+  );
+
+  server.registerTool(
+    "get_menu",
+    {
+      description: "Get the safe menu for an open restaurant in the user's city.",
+      inputSchema: z.object({ restaurantId: z.string().min(1).max(100) }).strict(),
+      outputSchema: menuSchema,
+    },
+    async ({ restaurantId }) => ({
+      structuredContent: menuSchema.parse(
+        await services.commerce.getMenu(userId, restaurantId),
+      ),
+    }),
+  );
+
+  server.registerTool(
+    "add_to_cart",
+    {
+      description: "Set a dish quantity in the user's cart; quantity zero removes the dish.",
+      inputSchema: z.object({
+        restaurantId: z.string().min(1).max(100),
+        dishId: z.string().min(1).max(100),
+        quantity: z.number().int().min(0),
+      }).strict(),
+      outputSchema: z.object({ cart: cartSchema }).strict(),
+    },
+    async ({ restaurantId, dishId, quantity }) => ({
+      structuredContent: {
+        cart: await services.commerce.setCartQuantity(
+          userId,
+          restaurantId,
+          dishId,
+          quantity,
+        ),
+      },
+    }),
+  );
+
+  server.registerTool(
+    "view_cart",
+    {
+      description: "View the authenticated user's current safe cart.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: z.object({ cart: cartSchema }).strict(),
+    },
+    async () => ({
+      structuredContent: {
+        cart: await services.commerce.viewCart(userId),
+      },
+    }),
+  );
+
+  server.registerTool(
+    "preview_order",
+    {
+      description: "Recheck the cart and create a time-limited confirmation for placing the order.",
+      inputSchema: z.object({}).strict(),
+      outputSchema: previewSchema,
+    },
+    async () => {
+      const preview = await services.orders.previewOrder(userId);
+      return {
+        structuredContent: {
+          ...preview,
+          expiresAt: preview.expiresAt.toISOString(),
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "place_order",
+    {
+      description: "Place an order using a valid confirmation id returned by preview_order.",
+      inputSchema: z.object({
+        confirmationId: z.string().min(1).max(100),
+        highValueConfirmed: z.boolean().optional(),
+      }).strict(),
+      outputSchema: orderSchema,
+    },
+    async ({ confirmationId, highValueConfirmed }) => {
+      const order = await services.orders.placeOrder(
+        userId,
+        confirmationId,
+        highValueConfirmed,
+      );
+      return {
+        structuredContent: {
+          ...order,
+          createdAt: order.createdAt.toISOString(),
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "track_order",
+    {
+      description: "Get the authenticated user's order status.",
+      inputSchema: z.object({ orderId: z.string().min(1).max(100) }).strict(),
+      outputSchema: orderSchema,
+    },
+    async ({ orderId }) => {
+      const order = await services.orders.trackOrder(userId, orderId);
+      return {
+        structuredContent: {
+          ...order,
+          createdAt: order.createdAt.toISOString(),
+        },
+      };
+    },
+  );
+
+  server.registerTool(
+    "cancel_order",
+    {
+      description: "Cancel the authenticated user's order while it is still cancellable.",
+      inputSchema: z.object({ orderId: z.string().min(1).max(100) }).strict(),
+      outputSchema: orderSchema,
+    },
+    async ({ orderId }) => {
+      const order = await services.orders.cancelOrder(userId, orderId);
+      return {
+        structuredContent: {
+          ...order,
+          createdAt: order.createdAt.toISOString(),
+        },
+      };
+    },
+  );
+}
+
+function buildServer(authInfo: AuthInfo | undefined, services: McpServices): McpServer {
+  const userId = authInfo?.clientId;
+  if (!userId) {
+    throw new UnauthorizedTokenError();
+  }
+  const server = new McpServer({ name: "twiggy-genie", version: "1.0.0" });
+  registerTools(server, userId, services);
+  return server;
+}
+
+export function createMcpRouter(auth: AuthService, services: McpServices): Router {
+  const verifier: OAuthTokenVerifier = {
+    async verifyAccessToken(token) {
+      try {
+        const userId = await auth.getUserIdFromBearerToken(`Bearer ${token}`);
+        return {
+          token,
+          clientId: userId,
+          scopes: [],
+          expiresAt: Math.floor(Date.now() / 1000) + 60,
+        };
+      } catch (error) {
+        if (error instanceof UnauthorizedTokenError) {
+          throw new OAuthError(OAuthErrorCode.InvalidToken, error.message);
+        }
+        throw error;
+      }
+    },
+  };
+  const handler = createMcpHandler(({ authInfo }) => buildServer(authInfo, services));
+  const handleMcp = toNodeHandler(handler);
+  const router = Router();
+  router.all(
+    "/mcp",
+    requireBearerAuth({ verifier }),
+    (request, response) => {
+      void handleMcp(request, response, request.body);
+    },
+  );
+  return router;
+}

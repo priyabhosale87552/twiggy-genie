@@ -1,9 +1,10 @@
 import express from "express";
 import type { ErrorRequestHandler } from "express";
 import { AuthError, type AuthService } from "./services/auth.js";
+import { createMcpRouter, type McpServices } from "./mcp.js";
 import { createAuthRouter } from "./routes/auth.js";
 
-export function createApp(auth?: AuthService) {
+export function createApp(auth?: AuthService, mcpServices?: McpServices) {
   const app = express();
 
   app.use(express.json({ limit: "32kb" }));
@@ -12,6 +13,12 @@ export function createApp(auth?: AuthService) {
   });
   if (auth) {
     app.use(createAuthRouter(auth));
+  }
+  if (mcpServices) {
+    if (!auth) {
+      throw new Error("MCP services require an authentication service.");
+    }
+    app.use(createMcpRouter(auth, mcpServices));
   }
   const handleErrors: ErrorRequestHandler = (error, _request, response, _next) => {
     if (error instanceof AuthError) {
