@@ -1,0 +1,406 @@
+import {
+  areAllergensSafe,
+  calculateEtaMinutes,
+  isDietSafe,
+  isRestaurantOpen,
+  type Coordinates,
+  type OpenStatusOptions,
+} from "../domain/safety.js";
+
+export interface UserProfile {
+  city: string;
+  diet: unknown;
+  allergens: unknown;
+}
+
+export interface RestaurantRecord {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  lat: number;
+  lng: number;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: number;
+}
+
+export interface DishRecord {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: unknown;
+  jain_friendly: unknown;
+  spice_level: number;
+  allergens: unknown;
+  price: number;
+  prep_minutes: number;
+  rating: number;
+}
+
+export interface CartItemRecord {
+  dishId: string;
+  restaurantId: string;
+  restaurantCity: string;
+  restaurantIsOpen: boolean;
+  restaurantOpenHours: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  vegType: unknown;
+  jainFriendly: unknown;
+  allergens: unknown;
+}
+
+export interface CartRecord {
+  items: CartItemRecord[];
+}
+
+export interface CommerceStore {
+  loadProfile(userId: string): Promise<UserProfile | null>;
+  listRestaurants(city: string): Promise<RestaurantRecord[]>;
+  getRestaurant(restaurantId: string): Promise<RestaurantRecord | null>;
+  listDishes(restaurantIds: string[]): Promise<DishRecord[]>;
+  getDish(dishId: string): Promise<DishRecord | null>;
+  getCart(userId: string): Promise<CartRecord | null>;
+  setCartQuantity(
+    userId: string,
+    restaurantId: string,
+    dishId: string,
+    quantity: number,
+  ): Promise<void>;
+}
+
+export interface SearchFilters {
+  cuisine?: string;
+  veg?: boolean;
+  minPrice?: number;
+  maxPrice?: number;
+  minRating?: number;
+  maxSpiceLevel?: number;
+  maxEtaMinutes?: number;
+  deliveryLocation?: Coordinates;
+}
+
+export interface CommerceOptions {
+  cityCenters: Readonly<Record<string, Coordinates>>;
+  enforceHours?: boolean;
+  now?: () => Date;
+}
+
+export interface RestaurantSearchResult {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  rating: number;
+  price_band: number;
+  eta_minutes: number;
+}
+
+export interface MenuDish {
+  id: string;
+  name: string;
+  veg_type: unknown;
+  jain_friendly: unknown;
+  spice_level: number;
+  allergens: unknown;
+  price: number;
+  prep_minutes: number;
+  rating: number;
+}
+
+export interface MenuResult {
+  restaurant: Omit<RestaurantRecord, "lat" | "lng">;
+  dishes: MenuDish[];
+}
+
+export interface CartItemView {
+  dishId: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  subtotal: number;
+}
+
+export interface CartView {
+  restaurantId: string | null;
+  items: CartItemView[];
+  total: number;
+}
+
+export class UserProfileNotFoundError extends Error {
+  constructor() {
+    super("A stored profile is required for this operation.");
+    this.name = "UserProfileNotFoundError";
+  }
+}
+
+export class RestaurantUnavailableError extends Error {
+  constructor() {
+    super("Restaurant is unavailable for this user.");
+    this.name = "RestaurantUnavailableError";
+  }
+}
+
+export class UnsafeDishError extends Error {
+  constructor() {
+    super("Dish does not meet the user's dietary or allergen requirements.");
+    this.name = "UnsafeDishError";
+  }
+}
+
+export class CartRestaurantMismatchError extends Error {
+  constructor() {
+    super("A cart can contain dishes from only one restaurant.");
+    this.name = "CartRestaurantMismatchError";
+  }
+}
+
+export function createCommerceServices(store: CommerceStore, options: CommerceOptions) {
+  const now = options.now ?? (() => new Date());
+  const openStatusOptions = (): OpenStatusOptions => ({
+    enforceHours: options.enforceHours ?? false,
+    now: now(),
+  });
+
+  async function loadProfile(userId: string): Promise<UserProfile> {
+    const profile = await store.loadProfile(userId);
+    if (!profile || !profile.city) {
+      throw new UserProfileNotFoundError();
+    }
+    return profile;
+  }
+
+  function isSafeDish(profile: UserProfile, dish: DishRecord): boolean {
+    return (
+      isDietSafe(profile.diet, dish) &&
+      areAllergensSafe(dish.allergens, profile.allergens)
+    );
+  }
+
+  function toMenuDish(dish: DishRecord): MenuDish {
+    return {
+      id: dish.id,
+      name: dish.name,
+      veg_type: dish.veg_type,
+      jain_friendly: dish.jain_friendly,
+      spice_level: dish.spice_level,
+      allergens: dish.allergens,
+      price: dish.price,
+      prep_minutes: dish.prep_minutes,
+      rating: dish.rating,
+    };
+  }
+
+  function toCartView(profile: UserProfile, cart: CartRecord | null): CartView {
+    const statusOptions = openStatusOptions();
+    const entries = (cart?.items ?? []).filter((item) =>
+      item.restaurantCity === profile.city &&
+      isRestaurantOpen(item.restaurantIsOpen, item.restaurantOpenHours, statusOptions) &&
+      isDietSafe(profile.diet, {
+        veg_type: item.vegType,
+        jain_friendly: item.jainFriendly,
+      }) &&
+      areAllergensSafe(item.allergens, profile.allergens),
+    );
+    const restaurantIds = new Set(entries.map((item) => item.restaurantId));
+    if (restaurantIds.size > 1) {
+      throw new CartRestaurantMismatchError();
+    }
+
+    const items = entries.map((item) => ({
+      dishId: item.dishId,
+      name: item.name,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      subtotal: item.quantity * item.unitPrice,
+    }));
+
+    return {
+      restaurantId: entries[0]?.restaurantId ?? null,
+      items,
+      total: items.reduce((total, item) => total + item.subtotal, 0),
+    };
+  }
+
+  function validateSearchFilters(filters: SearchFilters): void {
+    const nonNegativeFilters = [
+      filters.minPrice,
+      filters.maxPrice,
+      filters.maxEtaMinutes,
+    ];
+    if (nonNegativeFilters.some((value) =>
+      value !== undefined && (!Number.isFinite(value) || value < 0),
+    )) {
+      throw new RangeError("Price and ETA filters must be finite and non-negative.");
+    }
+    if (
+      filters.minPrice !== undefined &&
+      filters.maxPrice !== undefined &&
+      filters.minPrice > filters.maxPrice
+    ) {
+      throw new RangeError("minPrice cannot exceed maxPrice.");
+    }
+    if (
+      filters.minRating !== undefined &&
+      (!Number.isFinite(filters.minRating) || filters.minRating < 0 || filters.minRating > 5)
+    ) {
+      throw new RangeError("minRating must be between 0 and 5.");
+    }
+    if (
+      filters.maxSpiceLevel !== undefined &&
+      (!Number.isInteger(filters.maxSpiceLevel) ||
+        filters.maxSpiceLevel < 0 ||
+        filters.maxSpiceLevel > 5)
+    ) {
+      throw new RangeError("maxSpiceLevel must be between 0 and 5.");
+    }
+  }
+
+  async function searchRestaurants(
+    userId: string,
+    filters: SearchFilters = {},
+  ): Promise<RestaurantSearchResult[]> {
+    const profile = await loadProfile(userId);
+    validateSearchFilters(filters);
+
+    const requestedCuisine = filters.cuisine?.trim().toLocaleLowerCase();
+    const statusOptions = openStatusOptions();
+    const restaurants = (await store.listRestaurants(profile.city)).filter((restaurant) =>
+      restaurant.city === profile.city &&
+      isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions) &&
+      (!requestedCuisine || restaurant.cuisine.toLocaleLowerCase() === requestedCuisine) &&
+      (filters.minRating === undefined || restaurant.rating >= filters.minRating),
+    );
+    if (restaurants.length === 0) {
+      return [];
+    }
+
+    const cityCenter = options.cityCenters[profile.city] ?? filters.deliveryLocation;
+    if (!cityCenter) {
+      throw new Error(`City-center coordinates are required for ${profile.city}.`);
+    }
+
+    const dishes = await store.listDishes(restaurants.map((restaurant) => restaurant.id));
+    return restaurants.flatMap((restaurant) => {
+      const matchingEtas = dishes
+        .filter((dish) =>
+          dish.restaurant_id === restaurant.id &&
+          isSafeDish(profile, dish) &&
+          (filters.veg !== true || dish.veg_type === "veg") &&
+          (filters.minPrice === undefined || dish.price >= filters.minPrice) &&
+          (filters.maxPrice === undefined || dish.price <= filters.maxPrice) &&
+          (filters.maxSpiceLevel === undefined ||
+            dish.spice_level <= filters.maxSpiceLevel),
+        )
+        .map((dish) => calculateEtaMinutes(
+          dish.prep_minutes,
+          { lat: restaurant.lat, lng: restaurant.lng },
+          filters.deliveryLocation ?? null,
+          cityCenter,
+        ))
+        .filter((eta): eta is number => eta !== null)
+        .filter((eta) =>
+          filters.maxEtaMinutes === undefined || eta <= filters.maxEtaMinutes,
+        );
+
+      if (matchingEtas.length === 0) {
+        return [];
+      }
+
+      return [{
+        id: restaurant.id,
+        name: restaurant.name,
+        city: restaurant.city,
+        cuisine: restaurant.cuisine,
+        rating: restaurant.rating,
+        price_band: restaurant.price_band,
+        eta_minutes: Math.min(...matchingEtas),
+      }];
+    });
+  }
+
+  async function getMenu(userId: string, restaurantId: string): Promise<MenuResult> {
+    const profile = await loadProfile(userId);
+    const restaurant = await store.getRestaurant(restaurantId);
+    const statusOptions = openStatusOptions();
+    if (
+      !restaurant ||
+      restaurant.city !== profile.city ||
+      !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions)
+    ) {
+      throw new RestaurantUnavailableError();
+    }
+
+    const dishes = await store.listDishes([restaurant.id]);
+    return {
+      restaurant: {
+        id: restaurant.id,
+        name: restaurant.name,
+        city: restaurant.city,
+        cuisine: restaurant.cuisine,
+        rating: restaurant.rating,
+        open_hours: restaurant.open_hours,
+        is_open: restaurant.is_open,
+        price_band: restaurant.price_band,
+      },
+      dishes: dishes
+        .filter((dish) => dish.restaurant_id === restaurant.id && isSafeDish(profile, dish))
+        .map(toMenuDish),
+    };
+  }
+
+  async function setCartQuantity(
+    userId: string,
+    restaurantId: string,
+    dishId: string,
+    quantity: number,
+  ): Promise<CartView> {
+    const profile = await loadProfile(userId);
+    if (!Number.isSafeInteger(quantity) || quantity < 0) {
+      throw new RangeError("Quantity must be a non-negative integer.");
+    }
+
+    if (quantity > 0) {
+      const [restaurant, dish] = await Promise.all([
+        store.getRestaurant(restaurantId),
+        store.getDish(dishId),
+      ]);
+      const statusOptions = openStatusOptions();
+      if (
+        !restaurant ||
+        restaurant.city !== profile.city ||
+        !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions) ||
+        !dish ||
+        dish.restaurant_id !== restaurant.id
+      ) {
+        throw new RestaurantUnavailableError();
+      }
+      if (!isSafeDish(profile, dish)) {
+        throw new UnsafeDishError();
+      }
+
+      const currentCart = await store.getCart(userId);
+      if (currentCart?.items.some((item) => item.restaurantId !== restaurant.id)) {
+        throw new CartRestaurantMismatchError();
+      }
+    }
+
+    await store.setCartQuantity(userId, restaurantId, dishId, quantity);
+    return toCartView(profile, await store.getCart(userId));
+  }
+
+  async function viewCart(userId: string): Promise<CartView> {
+    const profile = await loadProfile(userId);
+    return toCartView(profile, await store.getCart(userId));
+  }
+
+  return {
+    searchRestaurants,
+    getMenu,
+    setCartQuantity,
+    viewCart,
+  };
+}

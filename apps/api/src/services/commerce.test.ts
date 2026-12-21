@@ -1,0 +1,277 @@
+import { describe, expect, it } from "vitest";
+import {
+  CartRestaurantMismatchError,
+  createCommerceServices,
+  RestaurantUnavailableError,
+  UnsafeDishError,
+  UserProfileNotFoundError,
+  type CartItemRecord,
+  type CartRecord,
+  type CommerceStore,
+  type DishRecord,
+  type RestaurantRecord,
+  type UserProfile,
+} from "./commerce.js";
+
+const bengaluruCenter = { lat: 12.9716, lng: 77.5946 };
+
+function makeRestaurant(
+  id: string,
+  overrides: Partial<RestaurantRecord> = {},
+): RestaurantRecord {
+  return {
+    id,
+    name: `Restaurant ${id}`,
+    city: "Bengaluru",
+    cuisine: "North Indian",
+    lat: bengaluruCenter.lat,
+    lng: bengaluruCenter.lng,
+    rating: 4.8,
+    open_hours: "10:00-23:00",
+    is_open: true,
+    price_band: 2,
+    ...overrides,
+  };
+}
+
+function makeDish(
+  id: string,
+  restaurantId: string,
+  overrides: Partial<DishRecord> = {},
+): DishRecord {
+  return {
+    id,
+    restaurant_id: restaurantId,
+    name: `Dish ${id}`,
+    veg_type: "veg",
+    jain_friendly: true,
+    spice_level: 2,
+    allergens: [],
+    price: 120,
+    prep_minutes: 10,
+    rating: 4.5,
+    ...overrides,
+  };
+}
+
+class MemoryCommerceStore implements CommerceStore {
+  profiles = new Map<string, UserProfile>();
+  restaurants: RestaurantRecord[] = [];
+  dishes: DishRecord[] = [];
+  carts = new Map<string, CartItemRecord[]>();
+
+  async loadProfile(userId: string): Promise<UserProfile | null> {
+    return this.profiles.get(userId) ?? null;
+  }
+
+  async listRestaurants(city: string): Promise<RestaurantRecord[]> {
+    return this.restaurants.filter((restaurant) => restaurant.city === city);
+  }
+
+  async getRestaurant(restaurantId: string): Promise<RestaurantRecord | null> {
+    return this.restaurants.find((restaurant) => restaurant.id === restaurantId) ?? null;
+  }
+
+  async listDishes(restaurantIds: string[]): Promise<DishRecord[]> {
+    return this.dishes.filter((dish) => restaurantIds.includes(dish.restaurant_id));
+  }
+
+  async getDish(dishId: string): Promise<DishRecord | null> {
+    return this.dishes.find((dish) => dish.id === dishId) ?? null;
+  }
+
+  async getCart(userId: string): Promise<CartRecord | null> {
+    const items = this.carts.get(userId) ?? [];
+    return items.length > 0 ? { items: [...items] } : null;
+  }
+
+  async setCartQuantity(
+    userId: string,
+    restaurantId: string,
+    dishId: string,
+    quantity: number,
+  ): Promise<void> {
+    const items = this.carts.get(userId) ?? [];
+    const currentItem = items.find((item) => item.dishId === dishId);
+
+    if (quantity === 0) {
+      this.carts.set(
+        userId,
+        items.filter((item) =>
+          item.dishId !== dishId || item.restaurantId !== restaurantId,
+        ),
+      );
+      return;
+    }
+
+    if (items.some((item) => item.restaurantId !== restaurantId)) {
+      throw new CartRestaurantMismatchError();
+    }
+
+    const dish = this.dishes.find((item) =>
+      item.id === dishId && item.restaurant_id === restaurantId,
+    );
+    const restaurant = this.restaurants.find((item) => item.id === restaurantId);
+    if (!dish || !restaurant) {
+      throw new Error("Missing test fixture.");
+    }
+
+    const newItem: CartItemRecord = {
+      dishId,
+      restaurantId,
+      restaurantCity: restaurant.city,
+      restaurantIsOpen: restaurant.is_open,
+      restaurantOpenHours: restaurant.open_hours,
+      name: dish.name,
+      quantity,
+      unitPrice: dish.price,
+      vegType: dish.veg_type,
+      jainFriendly: dish.jain_friendly,
+      allergens: dish.allergens,
+    };
+    const nextItems = currentItem
+      ? items.map((item) => item.dishId === dishId ? newItem : item)
+      : [...items, newItem];
+    this.carts.set(userId, nextItems);
+  }
+}
+
+function makeStore(): MemoryCommerceStore {
+  const store = new MemoryCommerceStore();
+  store.profiles.set("user-a", {
+    city: "Bengaluru",
+    diet: "veg",
+    allergens: ["peanut"],
+  });
+  store.profiles.set("user-b", {
+    city: "Bengaluru",
+    diet: "nonveg",
+    allergens: [],
+  });
+  store.restaurants = [
+    makeRestaurant("R001"),
+    makeRestaurant("R002", { name: "Other Restaurant", cuisine: "Chinese" }),
+    makeRestaurant("R003", { is_open: false }),
+    makeRestaurant("R004", { city: "Pune" }),
+  ];
+  store.dishes = [
+    makeDish("D0001", "R001"),
+    makeDish("D0002", "R001", {
+      name: "Peanut Dish",
+      allergens: ["dairy", "peanut"],
+      price: 100,
+    }),
+    makeDish("D0003", "R001", {
+      name: "Egg Dish",
+      veg_type: "egg",
+      jain_friendly: false,
+      price: 300,
+      spice_level: 5,
+    }),
+    makeDish("D0004", "R002"),
+    makeDish("D0005", "R003"),
+    makeDish("D0006", "R004", { restaurant_id: "R004" }),
+  ];
+  return store;
+}
+
+function makeServices(store: CommerceStore = makeStore()) {
+  return createCommerceServices(store, {
+    cityCenters: { Bengaluru: bengaluruCenter },
+    now: () => new Date("2026-12-21T12:00:00Z"),
+  });
+}
+
+describe("commerce services", () => {
+  it("searches only restaurants with safe dishes matching cuisine, veg, price, rating, spice, and ETA", async () => {
+    const services = makeServices();
+    const results = await services.searchRestaurants("user-a", {
+      cuisine: "north indian",
+      veg: true,
+      minPrice: 100,
+      maxPrice: 150,
+      minRating: 4.5,
+      maxSpiceLevel: 3,
+      maxEtaMinutes: 15,
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      id: "R001",
+      eta_minutes: 10,
+    });
+    expect(results[0]).not.toHaveProperty("description");
+  });
+
+  it("returns only safe dishes from an open restaurant and never returns descriptions", async () => {
+    const result = await makeServices().getMenu("user-a", "R001");
+
+    expect(result.restaurant.id).toBe("R001");
+    expect(result.restaurant).not.toHaveProperty("description");
+    expect(result.dishes.map((dish) => dish.id)).toEqual(["D0001"]);
+  });
+
+  it("blocks closed or out-of-city restaurants from menus and search", async () => {
+    const services = makeServices();
+
+    await expect(services.getMenu("user-a", "R003"))
+      .rejects.toBeInstanceOf(RestaurantUnavailableError);
+    expect(await services.searchRestaurants("user-a")).not.toContainEqual(
+      expect.objectContaining({ id: "R003" }),
+    );
+    await expect(services.getMenu("user-a", "R004"))
+      .rejects.toBeInstanceOf(RestaurantUnavailableError);
+  });
+
+  it("sets a quantity, replaces it, and removes the cart item when quantity is zero", async () => {
+    const services = makeServices();
+
+    expect(await services.setCartQuantity("user-a", "R001", "D0001", 1))
+      .toMatchObject({ total: 120, items: [{ quantity: 1 }] });
+    expect(await services.setCartQuantity("user-a", "R001", "D0001", 3))
+      .toMatchObject({ total: 360, items: [{ quantity: 3 }] });
+    expect(await services.setCartQuantity("user-a", "R001", "D0001", 0))
+      .toEqual({ restaurantId: null, items: [], total: 0 });
+  });
+
+  it("blocks unsafe dishes, closed restaurants, and mixing restaurants in one cart", async () => {
+    const services = makeServices();
+
+    await expect(services.setCartQuantity("user-a", "R001", "D0002", 1))
+      .rejects.toBeInstanceOf(UnsafeDishError);
+    await expect(services.setCartQuantity("user-a", "R003", "D0005", 1))
+      .rejects.toBeInstanceOf(RestaurantUnavailableError);
+    await services.setCartQuantity("user-a", "R001", "D0001", 1);
+    await expect(services.setCartQuantity("user-a", "R002", "D0004", 1))
+      .rejects.toBeInstanceOf(CartRestaurantMismatchError);
+  });
+
+  it("scopes cart reads and writes to the requested user", async () => {
+    const services = makeServices();
+
+    await services.setCartQuantity("user-b", "R001", "D0001", 2);
+    expect(await services.viewCart("user-a"))
+      .toEqual({ restaurantId: null, items: [], total: 0 });
+    expect(await services.viewCart("user-b"))
+      .toMatchObject({ restaurantId: "R001", total: 240 });
+
+    await services.setCartQuantity("user-a", "R001", "D0001", 1);
+    expect(await services.viewCart("user-a"))
+      .toMatchObject({ total: 120, items: [{ quantity: 1 }] });
+    expect(await services.viewCart("user-b"))
+      .toMatchObject({ total: 240, items: [{ quantity: 2 }] });
+  });
+
+  it("loads the stored profile for each operation and rejects unknown users", async () => {
+    const services = makeServices();
+
+    await expect(services.searchRestaurants("missing-user"))
+      .rejects.toBeInstanceOf(UserProfileNotFoundError);
+    await expect(services.getMenu("missing-user", "R001"))
+      .rejects.toBeInstanceOf(UserProfileNotFoundError);
+    await expect(services.setCartQuantity("missing-user", "R001", "D0001", 0))
+      .rejects.toBeInstanceOf(UserProfileNotFoundError);
+    await expect(services.viewCart("missing-user"))
+      .rejects.toBeInstanceOf(UserProfileNotFoundError);
+  });
+});

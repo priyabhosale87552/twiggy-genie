@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
+    "test:db": "tsx src/services/postgres-commerce-store.smoke.ts",
     "db:seed": "tsx src/db/seed.ts"
   },
   "dependencies": {
