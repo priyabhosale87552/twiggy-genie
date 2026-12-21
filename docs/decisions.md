@@ -1,5 +1,5 @@
 # Decisions
-- veg: veg dishes only. eggetarian: veg and egg. jain: jain_friendly only. nonveg: all.
+- veg: veg dishes only. eggetarian: veg and egg. - jain: the dish must be veg AND jain_friendly. nonveg: all.
 - ETA: prep_minutes + straight-line distance at 20 km/h. No address means city centre.
 - Budget stated in a request is a hard limit on the total. Profile budget is the default. With neither, no limit.
 - Totals above 2000 need a second confirmation.
