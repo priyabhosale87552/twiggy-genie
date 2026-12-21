@@ -1,0 +1,11 @@
+# Decisions
+- veg: veg dishes only. eggetarian: veg and egg. jain: jain_friendly only. nonveg: all.
+- ETA: prep_minutes + straight-line distance at 20 km/h. No address means city centre.
+- Budget stated in a request is a hard limit on the total. Profile budget is the default. With neither, no limit.
+- Totals above 2000 need a second confirmation.
+- Confirmation id: 10 minutes, single use, invalid after any cart change.
+- Cart is cleared after place_order, not after preview.
+- Dishes and variants are identified by dish id.
+- Cancel allowed only in PLACED or ACCEPTED.
+- is_open false is always blocked. Opening-hours check uses India time, behind ENFORCE_HOURS (default off).
+- Order status timing is configurable.
