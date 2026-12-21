@@ -1,0 +1,342 @@
+import type { Pool, PoolClient, QueryResultRow } from "pg";
+import type { UserProfile } from "./commerce.js";
+import type {
+  ConfirmationItem,
+  OrderCart,
+  OrderCartLine,
+  OrderConfirmation,
+  OrderItem,
+  OrderStatus,
+  OrderStore,
+  OrderTransaction,
+  StoredOrder,
+} from "./orders.js";
+
+interface ProfileRow extends QueryResultRow, UserProfile {}
+
+interface CartRow extends QueryResultRow {
+  id: string;
+  revision: number | string;
+}
+
+interface CartLineRow extends QueryResultRow, OrderCartLine {}
+
+interface ConfirmationRow extends QueryResultRow {
+  id: string;
+  user_id: string;
+  cart_id: string;
+  cart_revision: number | string;
+  total_price: number;
+  expires_at: Date;
+  consumed_at: Date | null;
+  has_order: boolean;
+}
+
+interface ConfirmationItemRow extends QueryResultRow {
+  dish_id: string;
+  quantity: number;
+  unit_price: number;
+}
+
+interface OrderRow extends QueryResultRow {
+  id: string;
+  user_id: string;
+  confirmation_id: string;
+  total_price: number;
+  created_at: Date;
+  status: OrderStatus;
+}
+
+interface OrderItemRow extends QueryResultRow {
+  dish_id: string;
+  dish_name: string;
+  quantity: number;
+  unit_price: number;
+}
+
+async function loadProfile(
+  queryable: Pick<Pool, "query"> | PoolClient,
+  userId: string,
+  lock: "SHARE" | "UPDATE" | null,
+): Promise<UserProfile | null> {
+  const result = await queryable.query<ProfileRow>(
+    `SELECT city, diet, allergens
+     FROM profiles
+     WHERE user_id = $1${lock ? ` FOR ${lock}` : ""}`,
+    [userId],
+  );
+  return result.rows[0] ?? null;
+}
+
+async function readCart(
+  client: PoolClient,
+  userId: string,
+  cartId?: string,
+): Promise<OrderCart | null> {
+  const cartResult = cartId
+    ? await client.query<CartRow>(
+      "SELECT id, revision FROM carts WHERE user_id = $1 AND id = $2 FOR UPDATE",
+      [userId, cartId],
+    )
+    : await client.query<CartRow>(
+      "SELECT id, revision FROM carts WHERE user_id = $1 FOR UPDATE",
+      [userId],
+    );
+  const cart = cartResult.rows[0];
+  if (!cart) {
+    return null;
+  }
+
+  const itemResult = await client.query<CartLineRow>(
+    `SELECT ci.dish_id AS "dishId", d.restaurant_id AS "restaurantId",
+            r.city AS "restaurantCity", r.is_open AS "restaurantIsOpen",
+            r.open_hours AS "restaurantOpenHours", d.name AS "dishName",
+            d.veg_type AS "vegType", d.jain_friendly AS "jainFriendly",
+            d.allergens, ci.quantity, d.price AS "unitPrice"
+     FROM cart_items ci
+     JOIN dishes d ON d.id = ci.dish_id
+     JOIN restaurants r ON r.id = d.restaurant_id
+     WHERE ci.cart_id = $1
+     ORDER BY ci.dish_id
+     FOR SHARE OF ci, d, r`,
+    [cart.id],
+  );
+
+  return {
+    id: cart.id,
+    revision: Number(cart.revision),
+    items: itemResult.rows,
+  };
+}
+
+async function readOrder(
+  queryable: Pick<Pool, "query"> | PoolClient,
+  userId: string,
+  orderId: string,
+  lock: boolean,
+): Promise<StoredOrder | null> {
+  const orderResult = await queryable.query<OrderRow>(
+    `SELECT id, user_id, confirmation_id, total_price, created_at, status
+     FROM orders
+     WHERE user_id = $1 AND id = $2${lock ? " FOR UPDATE" : ""}`,
+    [userId, orderId],
+  );
+  const row = orderResult.rows[0];
+  if (!row) {
+    return null;
+  }
+
+  const itemResult = await queryable.query<OrderItemRow>(
+    `SELECT dish_id, dish_name, quantity, unit_price
+     FROM order_items
+     WHERE order_id = $1
+     ORDER BY dish_id`,
+    [row.id],
+  );
+
+  return {
+    id: row.id,
+    userId: row.user_id,
+    confirmationId: row.confirmation_id,
+    totalPrice: row.total_price,
+    createdAt: row.created_at,
+    storedStatus: row.status,
+    items: itemResult.rows.map((item): OrderItem => ({
+      dishId: item.dish_id,
+      dishName: item.dish_name,
+      quantity: item.quantity,
+      unitPrice: item.unit_price,
+    })),
+  };
+}
+
+class PostgresOrderTransaction implements OrderTransaction {
+  constructor(private readonly client: PoolClient) {}
+
+  loadProfile(userId: string): Promise<UserProfile | null> {
+    return loadProfile(this.client, userId, "SHARE");
+  }
+
+  lockCart(userId: string): Promise<OrderCart | null> {
+    return readCart(this.client, userId);
+  }
+
+  lockCartById(userId: string, cartId: string): Promise<OrderCart | null> {
+    return readCart(this.client, userId, cartId);
+  }
+
+  async lockConfirmation(confirmationId: string): Promise<OrderConfirmation | null> {
+    const result = await this.client.query<ConfirmationRow>(
+      `SELECT c.id, c.user_id, c.cart_id, c.cart_revision, c.total_price,
+              c.expires_at, c.consumed_at,
+              EXISTS (SELECT 1 FROM orders o WHERE o.confirmation_id = c.id) AS has_order
+       FROM confirmations c
+       WHERE c.id = $1
+       FOR UPDATE`,
+      [confirmationId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return null;
+    }
+
+    const itemResult = await this.client.query<ConfirmationItemRow>(
+      `SELECT dish_id, quantity, unit_price
+       FROM confirmation_items
+       WHERE confirmation_id = $1
+       ORDER BY dish_id`,
+      [row.id],
+    );
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      cartId: row.cart_id,
+      cartRevision: Number(row.cart_revision),
+      totalPrice: row.total_price,
+      expiresAt: row.expires_at,
+      consumedAt: row.consumed_at,
+      hasOrder: row.has_order,
+      items: itemResult.rows.map((item): ConfirmationItem => ({
+        dishId: item.dish_id,
+        quantity: item.quantity,
+        unitPrice: item.unit_price,
+      })),
+    };
+  }
+
+  async createConfirmation(
+    userId: string,
+    cart: OrderCart,
+    totalPrice: number,
+    createdAt: Date,
+    expiresAt: Date,
+  ): Promise<string> {
+    const result = await this.client.query<{ id: string }>(
+      `INSERT INTO confirmations
+         (user_id, cart_id, cart_revision, total_price, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id`,
+      [userId, cart.id, cart.revision, totalPrice, createdAt, expiresAt],
+    );
+    const confirmationId = result.rows[0]?.id;
+    if (!confirmationId) {
+      throw new Error("Unable to create order confirmation.");
+    }
+
+    await this.client.query(
+      `INSERT INTO confirmation_items (confirmation_id, dish_id, quantity, unit_price)
+       SELECT $1, item.dish_id, item.quantity, item.unit_price
+       FROM unnest($2::text[], $3::integer[], $4::integer[])
+         AS item(dish_id, quantity, unit_price)`,
+      [
+        confirmationId,
+        cart.items.map((item) => item.dishId),
+        cart.items.map((item) => item.quantity),
+        cart.items.map((item) => item.unitPrice),
+      ],
+    );
+    return confirmationId;
+  }
+
+  async createOrder(
+    userId: string,
+    confirmationId: string,
+    totalPrice: number,
+    createdAt: Date,
+    items: OrderCartLine[],
+  ): Promise<StoredOrder> {
+    const result = await this.client.query<{ id: string }>(
+      `INSERT INTO orders (user_id, confirmation_id, total_price, created_at, status)
+       VALUES ($1, $2, $3, $4, 'PLACED')
+       RETURNING id`,
+      [userId, confirmationId, totalPrice, createdAt],
+    );
+    const orderId = result.rows[0]?.id;
+    if (!orderId) {
+      throw new Error("Unable to create order.");
+    }
+
+    await this.client.query(
+      `INSERT INTO order_items (order_id, dish_id, dish_name, unit_price, quantity)
+       SELECT $1, item.dish_id, item.dish_name, item.unit_price, item.quantity
+       FROM unnest($2::text[], $3::text[], $4::integer[], $5::integer[])
+         AS item(dish_id, dish_name, unit_price, quantity)`,
+      [
+        orderId,
+        items.map((item) => item.dishId),
+        items.map((item) => item.dishName),
+        items.map((item) => item.unitPrice),
+        items.map((item) => item.quantity),
+      ],
+    );
+
+    return {
+      id: orderId,
+      userId,
+      confirmationId,
+      totalPrice,
+      createdAt,
+      storedStatus: "PLACED",
+      items: items.map((item) => ({
+        dishId: item.dishId,
+        dishName: item.dishName,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+      })),
+    };
+  }
+
+  async consumeConfirmation(confirmationId: string, consumedAt: Date): Promise<void> {
+    await this.client.query(
+      "UPDATE confirmations SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL",
+      [confirmationId, consumedAt],
+    );
+  }
+
+  async clearCart(cartId: string, changedAt: Date): Promise<void> {
+    await this.client.query("DELETE FROM cart_items WHERE cart_id = $1", [cartId]);
+    await this.client.query(
+      "UPDATE carts SET revision = revision + 1, updated_at = $2 WHERE id = $1",
+      [cartId, changedAt],
+    );
+  }
+
+  lockOrder(userId: string, orderId: string): Promise<StoredOrder | null> {
+    return readOrder(this.client, userId, orderId, true);
+  }
+
+  async cancelOrder(orderId: string, cancelledAt: Date): Promise<void> {
+    await this.client.query(
+      "UPDATE orders SET status = 'CANCELLED', updated_at = $2 WHERE id = $1",
+      [orderId, cancelledAt],
+    );
+  }
+}
+
+export class PostgresOrderStore implements OrderStore {
+  constructor(private readonly pool: Pool) {}
+
+  async transaction<T>(work: (transaction: OrderTransaction) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(new PostgresOrderTransaction(client));
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  loadProfile(userId: string): Promise<UserProfile | null> {
+    return loadProfile(this.pool, userId, null);
+  }
+
+  getOrder(userId: string, orderId: string): Promise<StoredOrder | null> {
+    return readOrder(this.pool, userId, orderId, false);
+  }
+}

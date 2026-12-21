@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS confirmations (
 
 CREATE INDEX IF NOT EXISTS confirmations_user_id_idx ON confirmations(user_id);
 
+CREATE TABLE IF NOT EXISTS confirmation_items (
+  confirmation_id uuid NOT NULL REFERENCES confirmations(id) ON DELETE CASCADE,
+  dish_id text NOT NULL REFERENCES dishes(id),
+  quantity integer NOT NULL CHECK (quantity > 0),
+  unit_price integer NOT NULL CHECK (unit_price >= 0),
+  PRIMARY KEY (confirmation_id, dish_id)
+);
+
 CREATE TABLE IF NOT EXISTS orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
