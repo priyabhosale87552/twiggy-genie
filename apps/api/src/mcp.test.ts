@@ -224,6 +224,16 @@ describe("MCP Streamable HTTP endpoint", () => {
       expect(JSON.stringify(tool.inputSchema)).not.toMatch(/userId|diet|allergens/);
       expect(tool.outputSchema).toBeDefined();
     }
+    expect(JSON.stringify(listed.tools.map((tool) => [
+      tool.inputSchema,
+      tool.outputSchema,
+    ]))).not.toMatch(/"type"\s*:\s*\[/);
+    const cartTool = listed.tools.find((tool) => tool.name === "view_cart");
+    expect(JSON.stringify(cartTool?.outputSchema))
+      .toContain('"anyOf":[{"type":"string"},{"type":"null"}]');
+    const addTool = listed.tools.find((tool) => tool.name === "add_to_cart");
+    expect(JSON.stringify(addTool?.inputSchema))
+      .toContain('"required":["dishId","quantity"]');
   });
 
   it("rejects MCP initialization without a bearer token", async () => {
@@ -265,7 +275,7 @@ describe("MCP Streamable HTTP endpoint", () => {
 
     const added = await client.callTool({
       name: "add_to_cart",
-      arguments: { restaurantId: "R001", dishId: "D0001", quantity: 1 },
+      arguments: { dishId: "D0001", quantity: 1 },
     });
     expect(added.structuredContent).toMatchObject({ cart: { total: 120 } });
 
@@ -302,7 +312,7 @@ describe("MCP Streamable HTTP endpoint", () => {
     );
     expect(services.commerce.setCartQuantity).toHaveBeenCalledWith(
       "user-a",
-      "R001",
+      undefined,
       "D0001",
       1,
     );

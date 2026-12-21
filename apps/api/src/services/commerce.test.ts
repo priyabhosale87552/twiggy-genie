@@ -234,6 +234,28 @@ describe("commerce services", () => {
       .toEqual({ restaurantId: null, items: [], total: 0 });
   });
 
+  it("derives the restaurant from the dish id when adding without a restaurant id", async () => {
+    const services = makeServices();
+
+    await expect(services.setCartQuantity("user-a", undefined, "D0001", 1))
+      .resolves.toMatchObject({
+        restaurantId: "R001",
+        items: [{ dishId: "D0001", quantity: 1 }],
+      });
+    await expect(services.setCartQuantity("user-a", undefined, "D0001", 0))
+      .resolves.toEqual({ restaurantId: null, items: [], total: 0 });
+  });
+
+  it("rejects a supplied restaurant id that does not own the dish", async () => {
+    const services = makeServices();
+
+    await expect(services.setCartQuantity("user-a", "R002", "D0001", 1))
+      .rejects.toMatchObject({
+        name: "DishRestaurantMismatchError",
+        message: "restaurantId does not match the restaurant that owns dishId.",
+      });
+  });
+
   it("blocks unsafe dishes, closed restaurants, and mixing restaurants in one cart", async () => {
     const services = makeServices();
 

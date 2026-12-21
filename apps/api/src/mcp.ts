@@ -6,6 +6,7 @@ import {
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import {
   createMcpHandler,
+  fromJsonSchema,
   McpServer,
   OAuthError,
   OAuthErrorCode,
@@ -18,6 +19,7 @@ import {
 } from "./services/auth.js";
 import type { createCommerceServices } from "./services/commerce.js";
 import type { createOrderServices } from "./services/orders.js";
+import type { CartView } from "./services/commerce.js";
 
 type CommerceServices = ReturnType<typeof createCommerceServices>;
 type OrderServices = ReturnType<typeof createOrderServices>;
@@ -63,17 +65,39 @@ const menuSchema = z.object({
   dishes: z.array(menuDishSchema),
 }).strict();
 
-const cartSchema = z.object({
-  restaurantId: z.string().nullable(),
-  items: z.array(z.object({
-    dishId: z.string(),
-    name: z.string(),
-    quantity: z.number(),
-    unitPrice: z.number(),
-    subtotal: z.number(),
-  }).strict()),
-  total: z.number(),
-}).strict();
+const cartOutputSchema = fromJsonSchema<{ cart: CartView }>({
+  type: "object",
+  properties: {
+    cart: {
+      type: "object",
+      properties: {
+        restaurantId: {
+          anyOf: [{ type: "string" }, { type: "null" }],
+        },
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              dishId: { type: "string" },
+              name: { type: "string" },
+              quantity: { type: "number" },
+              unitPrice: { type: "number" },
+              subtotal: { type: "number" },
+            },
+            required: ["dishId", "name", "quantity", "unitPrice", "subtotal"],
+            additionalProperties: false,
+          },
+        },
+        total: { type: "number" },
+      },
+      required: ["restaurantId", "items", "total"],
+      additionalProperties: false,
+    },
+  },
+  required: ["cart"],
+  additionalProperties: false,
+});
 
 const previewSchema = z.object({
   confirmationId: z.string(),
@@ -156,11 +180,11 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     {
       description: "Set a dish quantity in the user's cart; quantity zero removes the dish.",
       inputSchema: z.object({
-        restaurantId: z.string().min(1).max(100),
+        restaurantId: z.string().min(1).max(100).optional(),
         dishId: z.string().min(1).max(100),
         quantity: z.number().int().min(0),
       }).strict(),
-      outputSchema: z.object({ cart: cartSchema }).strict(),
+      outputSchema: cartOutputSchema,
     },
     async ({ restaurantId, dishId, quantity }) => ({
       structuredContent: {
@@ -179,7 +203,7 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     {
       description: "View the authenticated user's current safe cart.",
       inputSchema: z.object({}).strict(),
-      outputSchema: z.object({ cart: cartSchema }).strict(),
+      outputSchema: cartOutputSchema,
     },
     async () => ({
       structuredContent: {

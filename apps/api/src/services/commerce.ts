@@ -158,6 +158,13 @@ export class CartRestaurantMismatchError extends Error {
   }
 }
 
+export class DishRestaurantMismatchError extends Error {
+  constructor() {
+    super("restaurantId does not match the restaurant that owns dishId.");
+    this.name = "DishRestaurantMismatchError";
+  }
+}
+
 export function createCommerceServices(store: CommerceStore, options: CommerceOptions) {
   const now = options.now ?? (() => new Date());
   const openStatusOptions = (): OpenStatusOptions => ({
@@ -354,7 +361,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
 
   async function setCartQuantity(
     userId: string,
-    restaurantId: string,
+    restaurantId: string | undefined,
     dishId: string,
     quantity: number,
   ): Promise<CartView> {
@@ -363,18 +370,22 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
       throw new RangeError("Quantity must be a non-negative integer.");
     }
 
+    const dish = await store.getDish(dishId);
+    if (dish && restaurantId !== undefined && restaurantId !== dish.restaurant_id) {
+      throw new DishRestaurantMismatchError();
+    }
+    const resolvedRestaurantId = dish?.restaurant_id ?? restaurantId;
+
     if (quantity > 0) {
-      const [restaurant, dish] = await Promise.all([
-        store.getRestaurant(restaurantId),
-        store.getDish(dishId),
-      ]);
+      if (!dish || !resolvedRestaurantId) {
+        throw new RestaurantUnavailableError();
+      }
+      const restaurant = await store.getRestaurant(resolvedRestaurantId);
       const statusOptions = openStatusOptions();
       if (
         !restaurant ||
         restaurant.city !== profile.city ||
-        !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions) ||
-        !dish ||
-        dish.restaurant_id !== restaurant.id
+        !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions)
       ) {
         throw new RestaurantUnavailableError();
       }
@@ -388,7 +399,10 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
       }
     }
 
-    await store.setCartQuantity(userId, restaurantId, dishId, quantity);
+    if (!resolvedRestaurantId) {
+      return toCartView(profile, await store.getCart(userId));
+    }
+    await store.setCartQuantity(userId, resolvedRestaurantId, dishId, quantity);
     return toCartView(profile, await store.getCart(userId));
   }
 
