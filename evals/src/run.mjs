@@ -42,10 +42,12 @@ const defaultModelCallGapMs = 6000;
 const defaultMaxRuntimeMs = 40 * 60 * 1000;
 
 class EvalFailure extends Error {
-  constructor(code) {
-    super(code);
+  constructor(code, { step, httpStatus, message = code } = {}) {
+    super(message);
     this.name = "EvalFailure";
     this.code = code;
+    this.step = step;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -89,7 +91,7 @@ export function parseArgs(argv) {
     if (!value || value.startsWith("--")) {
       throw new EvalFailure("INVALID_ARGUMENTS");
     }
-    if (name === "--ids" || name === "--subset") {
+    if (name === "--ids" || name === "--subset" || name === "--intents") {
       const ids = value.split(",").map((part) => Number(part.trim()));
       if (ids.some((id) => !Number.isInteger(id) || id < 1)) {
         throw new EvalFailure("INVALID_INTENT_IDS");
@@ -156,7 +158,7 @@ function usageText() {
   return [
     "Usage: npm run eval --workspace @twiggy/evals -- [options]",
     "  --limit N              Run the first N intents (default: 25).",
-    "  --ids 1,5,12           Run only the listed intent ids.",
+    "  --intents 1,5,12       Run only the listed intent ids (--ids is an alias).",
     "  --all                  Run all intents.",
     "  --retry-delay-ms N     Base delay for rate-limit retries (default: 5000).",
     "  --max-retries N        Retries per intent after rate limits (default: 3).",
@@ -205,7 +207,10 @@ async function fetchJson(url, init, label, callWindow = null) {
     throw new RateLimitError(retryAfterMilliseconds(response.headers.get("retry-after")));
   }
   if (!response.ok) {
-    throw new EvalFailure(`${label}_HTTP_${response.status}`);
+    throw new EvalFailure(`${label}_HTTP_${response.status}`, {
+      step: label === "EVAL_TOKEN" ? "request eval token" : "create web chat",
+      httpStatus: response.status,
+    });
   }
   let responseText;
   try {
@@ -305,7 +310,10 @@ async function callChat(webUrl, token, chatId, text, callWindow) {
     throw new RateLimitError(retryAfterMilliseconds(response.headers.get("retry-after")));
   }
   if (!response.ok) {
-    throw new EvalFailure(`CHAT_HTTP_${response.status}`);
+    throw new EvalFailure(`CHAT_HTTP_${response.status}`, {
+      step: "request Genie chat",
+      httpStatus: response.status,
+    });
   }
   let streamText;
   try {
@@ -316,7 +324,15 @@ async function callChat(webUrl, token, chatId, text, callWindow) {
     }
     throw new EvalFailure("CHAT_STREAM_NETWORK_ERROR");
   }
-  parseSse(streamText);
+  try {
+    parseSse(streamText);
+  } catch (error) {
+    if (error && typeof error === "object") {
+      error.step = error.step ?? "parse Genie streamed response";
+      error.httpStatus = error.httpStatus ?? response.status;
+    }
+    throw error;
+  }
 }
 
 async function requireHealthyServices(apiUrl, webUrl) {
@@ -330,8 +346,18 @@ async function requireHealthyServices(apiUrl, webUrl) {
   } catch {
     throw new EvalFailure("API_OR_WEB_SERVER_UNAVAILABLE");
   }
-  if (!apiResponse.ok) throw new EvalFailure(`API_HEALTH_HTTP_${apiResponse.status}`);
-  if (!webResponse.ok) throw new EvalFailure(`WEB_HEALTH_HTTP_${webResponse.status}`);
+  if (!apiResponse.ok) {
+    throw new EvalFailure(`API_HEALTH_HTTP_${apiResponse.status}`, {
+      step: "check API health",
+      httpStatus: apiResponse.status,
+    });
+  }
+  if (!webResponse.ok) {
+    throw new EvalFailure(`WEB_HEALTH_HTTP_${webResponse.status}`, {
+      step: "check web health",
+      httpStatus: webResponse.status,
+    });
+  }
 }
 
 async function createEvalUser(apiUrl, profile, runControl) {
@@ -582,7 +608,7 @@ function estimateCost(intent, state, inputRate, outputRate) {
   return { estimatedInputTokens, estimatedOutputTokens, estimatedCostUsd };
 }
 
-function resultForFailure(intent, failureCode, retries, latencyMs) {
+function resultForFailure(intent, failureCode, retries, latencyMs, failureDiagnostic = null) {
   return {
     id: intent.id,
     taskSuccess: false,
@@ -600,6 +626,7 @@ function resultForFailure(intent, failureCode, retries, latencyMs) {
     latencyMs,
     estimatedCostUsd: 0,
     failureCode,
+    failureDiagnostic,
   };
 }
 
@@ -720,8 +747,11 @@ async function runIntent(intent, dependencies) {
     let failureScore = null;
     let failureEstimate = null;
     let failureToolTrace = null;
+    let attemptStep = "check run deadline";
+    let attemptFailureStep = null;
     try {
       dependencies.runControl.assertWithinDeadline();
+      attemptStep = "create eval user";
       const tokenResult = await createEvalUser(dependencies.apiUrl, {
         ...intent.profile,
         budget: intent.profile.budget ?? defaultProfileBudget,
@@ -730,12 +760,17 @@ async function runIntent(intent, dependencies) {
         throw new EvalFailure("EVAL_TOKEN_INVALID_RESPONSE");
       }
       token = tokenResult.token;
+      attemptStep = "resolve user from eval token";
       userId = await lookupUserId(dependencies.pool, token);
+      attemptStep = "load eval user profile";
       const initialProfile = await readProfile(dependencies.pool, userId);
       initialAddress = initialProfile.address;
+      attemptStep = "create chat";
       chatId = await createChat(dependencies.webUrl, token, dependencies.runControl);
       const chatStarted = performance.now();
+      attemptStep = "wait for model-call slot";
       const callWindow = await dependencies.runControl.beforeModelCall();
+      attemptStep = "request Genie chat";
       try {
         await callChat(dependencies.webUrl, token, chatId, intent.text, callWindow);
       } finally {
@@ -743,6 +778,7 @@ async function runIntent(intent, dependencies) {
         await dependencies.onModelCallFinished?.();
       }
       const latencyMs = performance.now() - chatStarted;
+      attemptStep = "inspect persisted chat and commerce state";
       const state = await inspectDatabase(
         dependencies.pool,
         userId,
@@ -775,6 +811,7 @@ async function runIntent(intent, dependencies) {
       };
     } catch (error) {
       attemptFailure = error;
+      attemptFailureStep = error?.step ?? attemptStep;
       if (error instanceof RateLimitError) {
         retryAfterMs = error.retryAfterMs;
       } else if (
@@ -816,16 +853,25 @@ async function runIntent(intent, dependencies) {
     } finally {
       if (userId) {
         try {
+          attemptStep = "delete eval user";
           await deleteEvalUser(dependencies.pool, userId);
         } catch {
-          if (!attemptFailure) attemptFailure = new EvalFailure("EVAL_USER_CLEANUP_FAILED");
+          if (!attemptFailure) {
+            attemptFailure = new EvalFailure("EVAL_USER_CLEANUP_FAILED");
+            attemptFailureStep = "delete eval user";
+          }
         }
       } else if (token) {
         try {
+          attemptStep = "recover eval user for cleanup";
           const recoveredUserId = await lookupUserId(dependencies.pool, token);
+          attemptStep = "delete eval user";
           await deleteEvalUser(dependencies.pool, recoveredUserId);
         } catch {
-          if (!attemptFailure) attemptFailure = new EvalFailure("EVAL_USER_CLEANUP_FAILED");
+          if (!attemptFailure) {
+            attemptFailure = new EvalFailure("EVAL_USER_CLEANUP_FAILED");
+            attemptFailureStep = "delete eval user";
+          }
         }
       }
     }
@@ -840,6 +886,7 @@ async function runIntent(intent, dependencies) {
           "DAILY_QUOTA_EXHAUSTED",
           retryCount,
           performance.now() - startedAt,
+          createFailureDiagnostic(attemptFailure, attemptFailureStep ?? attemptStep),
         ),
       };
     }
@@ -850,6 +897,7 @@ async function runIntent(intent, dependencies) {
           "MAX_RUNTIME_EXCEEDED",
           retryCount,
           performance.now() - startedAt,
+          createFailureDiagnostic(attemptFailure, attemptFailureStep ?? attemptStep),
         ),
       };
     }
@@ -873,6 +921,7 @@ async function runIntent(intent, dependencies) {
             "MAX_RUNTIME_EXCEEDED",
             retryCount,
             performance.now() - startedAt,
+            createFailureDiagnostic(error, "wait between model calls"),
           );
         }
         throw error;
@@ -889,11 +938,16 @@ async function runIntent(intent, dependencies) {
         : attemptFailure instanceof Error
           ? `UNEXPECTED_${attemptFailure.name.replace(/[^A-Za-z0-9]/g, "_").toUpperCase()}`
           : "UNEXPECTED_ERROR";
+    const failureDiagnostic = createFailureDiagnostic(
+      attemptFailure,
+      attemptFailureStep ?? attemptStep,
+    );
     const failure = resultForFailure(
       intent,
       failureCode,
       retryCount,
       performance.now() - startedAt,
+          failureDiagnostic,
     );
     if (failureScore) {
       return {
@@ -905,6 +959,7 @@ async function runIntent(intent, dependencies) {
         retries: retryCount,
         latencyMs: performance.now() - startedAt,
         failureCode,
+        failureDiagnostic,
         ...(failureToolTrace ? { toolTrace: failureToolTrace } : {}),
       };
     }
@@ -915,7 +970,63 @@ async function runIntent(intent, dependencies) {
     "RATE_LIMIT_RETRIES_EXHAUSTED",
     retryCount,
     performance.now() - startedAt,
+    createFailureDiagnostic(
+      new RateLimitError(),
+      "request Genie chat",
+    ),
   );
+}
+
+function sanitizeDiagnosticText(value) {
+  return String(value ?? "")
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, "[redacted connection string]")
+    .replace(/\bBearer\s+[^\s"'`]+/gi, "Bearer [redacted]")
+    .replace(/\b(authorization|api[_-]?key|token|secret|password|database_url)\b\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[redacted key]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[redacted token]")
+    .replace(/https?:\/\/[^\s"'`]+/gi, "[redacted URL]")
+    .replace(/\b(?=[A-Za-z0-9+/_=-]{24,}\b)(?=[A-Za-z0-9+/_=-]*[A-Za-z])(?=[A-Za-z0-9+/_=-]*\d)[A-Za-z0-9+/_=-]+\b/g, "[redacted value]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
+}
+
+function sanitizeDiagnosticLabel(value, fallback) {
+  const sanitized = String(value ?? "")
+    .replace(/[^A-Za-z0-9_. -]/g, "_")
+    .trim()
+    .slice(0, 100);
+  return sanitized || fallback;
+}
+
+export function createFailureDiagnostic(error, step = "unknown step") {
+  const rawCode = typeof error?.code === "string" ? error.code : "";
+  const code = /^[A-Z][A-Z0-9_.-]{0,79}$/.test(rawCode)
+    ? rawCode
+    : "RUNNER_FAILED";
+  const statusFromCode = code.match(/(?:HTTP|STATUS)[_-]?(\d{3})\b/i)?.[1];
+  const httpStatus = Number.isInteger(error?.httpStatus)
+    ? error.httpStatus
+    : error instanceof RateLimitError
+      ? 429
+      : statusFromCode
+        ? Number(statusFromCode)
+        : null;
+  return {
+    name: sanitizeDiagnosticLabel(error?.name, "Error"),
+    message: sanitizeDiagnosticText(error?.message || code) || code,
+    step: sanitizeDiagnosticLabel(error?.step || step, "unknown step"),
+    httpStatus: httpStatus !== null && httpStatus >= 100 && httpStatus <= 599
+      ? httpStatus
+      : null,
+    code,
+  };
+}
+
+export function formatFailureDiagnostic(diagnostic) {
+  return `Evaluation runner failure: name=${diagnostic.name}; ` +
+    `message=${diagnostic.message}; step=${diagnostic.step}; ` +
+    `HTTP status=${diagnostic.httpStatus ?? "not available"}; code=${diagnostic.code}`;
 }
 
 function formatChecks(checks) {
@@ -924,7 +1035,15 @@ function formatChecks(checks) {
     .join(", ") || "none";
 }
 
-function renderReport({ options, intents, results, fatalCode, startedAt, partial }) {
+function renderReport({
+  options,
+  intents,
+  results,
+  fatalCode,
+  failureDiagnostic = null,
+  startedAt,
+  partial,
+}) {
   const successful = results.filter((result) => result.taskSuccess).length;
   const modelAnswerCount = results.filter((result) => result.realModelAnswer === true).length;
   const totalViolations = results.reduce(
@@ -957,7 +1076,10 @@ function renderReport({ options, intents, results, fatalCode, startedAt, partial
   const rows = results.map((result) => {
     const violationText = result.violations.map((violation) => violation.code).join(", ") || "none";
     const cost = result.estimatedCostUsd.toFixed(6);
-    return `| ${result.id} | ${result.realModelAnswer ? "YES" : "NO"} | ${result.taskSuccess ? "PASS" : "FAIL"} | ${result.constraintViolationCount} (${violationText}) | ${result.toolCallCount} | ${result.retries} | ${Math.round(result.latencyMs)} | $${cost} | ${formatChecks(result.checks)}${result.failureCode ? `; ${result.failureCode}` : ""} |`;
+    const failure = result.failureDiagnostic
+      ? `; ${formatFailureDiagnostic(result.failureDiagnostic)}`
+      : "";
+    return `| ${result.id} | ${result.realModelAnswer ? "YES" : "NO"} | ${result.taskSuccess ? "PASS" : "FAIL"} | ${result.constraintViolationCount} (${violationText}) | ${result.toolCallCount} | ${result.retries} | ${Math.round(result.latencyMs)} | $${cost} | ${formatChecks(result.checks)}${result.failureCode ? `; ${result.failureCode}` : ""}${failure} |`;
   });
   const intent15Trace = results.find((result) => result.id === 15)?.toolTrace ?? [];
 
@@ -969,6 +1091,9 @@ function renderReport({ options, intents, results, fatalCode, startedAt, partial
       : []),
     `- Run started: ${startedAt}`,
     `- Run outcome: ${partial ? `PARTIAL${fatalCode ? ` (${fatalCode})` : ""}` : "COMPLETE"}`,
+    ...(failureDiagnostic
+      ? [`- Failure detail: ${formatFailureDiagnostic(failureDiagnostic)}`]
+      : []),
     `- Model: ${process.env.GENIE_MODEL || "configured by the web server"}`,
     `- Intents selected: ${intents.map((intent) => intent.id).join(", ") || "none"}`,
     `- Saved intent results: ${results.length}/${intents.length}`,
@@ -1043,6 +1168,7 @@ async function persistRunReport(options, intents, checkpoint, fatalCode) {
     intents,
     results: checkpoint.results,
     fatalCode,
+    failureDiagnostic: checkpoint.failureDiagnostic ?? null,
     startedAt: checkpoint.startedAt,
     partial: !complete,
   });
@@ -1055,186 +1181,314 @@ async function persistRunReport(options, intents, checkpoint, fatalCode) {
   });
 }
 
-async function main() {
-  dotenv.config({ path: resolve(root, ".env") });
-  const options = parseArgs(process.argv.slice(2));
-  if (options.help) {
-    console.log(usageText());
-    return;
-  }
+const fallbackReportOptions = {
+  inputRate: defaultInputRate,
+  outputRate: defaultOutputRate,
+  retryDelayMs: 5000,
+  maxRetries: 3,
+  modelCallGapMs: defaultModelCallGapMs,
+  maxRuntimeMs: defaultMaxRuntimeMs,
+};
 
-  const intents = JSON.parse(await readFile(resolve(root, "data", "intents.json"), "utf8"));
-  let checkpoint;
-  let selectedIntents;
-  if (options.resume) {
-    checkpoint = await readCheckpoint(checkpointPath);
-    if (!options.modelCallGapExplicit) {
-      options.modelCallGapMs = checkpoint.modelCallGapMs;
-    }
-    if (!options.maxRuntimeExplicit) {
-      options.maxRuntimeMs = checkpoint.maxRuntimeMs;
-    }
-    const byId = new Map(intents.map((intent) => [intent.id, intent]));
-    const savedSelection = checkpoint.selectedIntentIds.map((id) => byId.get(id));
-    if (savedSelection.some((intent) => !intent)) {
-      throw new EvalFailure("RESUME_CHECKPOINT_UNKNOWN_INTENT");
-    }
-    selectedIntents = options.selectionExplicit
-      ? await selectIntents(options, intents)
-      : savedSelection;
-    const selectedIds = selectedIntents.map((intent) => intent.id);
-    if (
-      selectedIds.length !== checkpoint.selectedIntentIds.length ||
-      selectedIds.some((id, index) => id !== checkpoint.selectedIntentIds[index])
-    ) {
-      throw new EvalFailure("RESUME_INTENT_SET_MISMATCH");
-    }
-  } else {
-    selectedIntents = await selectIntents(options, intents);
-    checkpoint = createCheckpoint(
-      selectedIntents.map((intent) => intent.id),
-      new Date().toISOString(),
-      options,
-    );
-  }
-  checkpoint.modelCallGapMs = options.modelCallGapMs;
-  checkpoint.maxRuntimeMs = options.maxRuntimeMs;
-  const runControl = createRunControl({
-    modelCallGapMs: options.modelCallGapMs,
-    maxRuntimeMs: options.maxRuntimeMs,
-    elapsedBeforeMs: checkpoint.elapsedMs,
-    lastModelCallAt: checkpoint.lastModelCallAt,
+export async function recordRunnerFailure({
+  error,
+  step,
+  options = fallbackReportOptions,
+  intents = [],
+  results = [],
+  startedAt = new Date().toISOString(),
+  resultsFile = resultsPath,
+  partialResultsFile = partialResultsPath,
+  log = console.error,
+}) {
+  const diagnostic = createFailureDiagnostic(error, step);
+  log(formatFailureDiagnostic(diagnostic));
+  const content = renderReport({
+    options,
+    intents,
+    results,
+    fatalCode: diagnostic.code,
+    failureDiagnostic: diagnostic,
+    startedAt,
+    partial: true,
   });
-  await writeCheckpoint(checkpointPath, checkpoint);
-  await persistRunReport(options, selectedIntents, checkpoint, null);
+  await writeEvaluationReport({
+    resultsPath: resultsFile,
+    partialResultsPath: partialResultsFile,
+    content,
+    complete: false,
+  });
+  return diagnostic;
+}
 
-  const restaurantData = JSON.parse(
-    await readFile(resolve(root, "data", "restaurants.json"), "utf8"),
-  );
-  const descriptions = restaurantData
-    .map((restaurant) => restaurant.description)
-    .filter((description) => typeof description === "string");
-  let fatalCode = null;
-  let pool;
+async function main() {
+  const state = {
+    step: "load environment",
+    options: fallbackReportOptions,
+    intents: [],
+    selectedIntents: [],
+    checkpoint: null,
+    runControl: null,
+  };
 
   try {
-    if (!process.env.DATABASE_URL) throw new EvalFailure("DATABASE_URL_NOT_CONFIGURED");
-    await requireHealthyServices(options.apiUrl, options.webUrl);
-    pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      connectionTimeoutMillis: 10_000,
-      max: 2,
-    });
-    await pool.query("SELECT 1");
+    dotenv.config({ path: resolve(root, ".env") });
+    state.step = "parse command-line arguments";
+    const options = parseArgs(process.argv.slice(2));
+    state.options = options;
+    if (options.help) {
+      console.log(usageText());
+      return;
+    }
 
-    const dependencies = {
-      ...options,
-      pool,
-      descriptions,
-      runControl,
-      onModelCallFinished: async () => {
-        checkpoint.lastModelCallAt = runControl.lastModelCallAt();
-        checkpoint.elapsedMs = Math.max(checkpoint.elapsedMs, runControl.elapsedMs());
-        await writeCheckpoint(checkpointPath, checkpoint);
-      },
-      maxRetryDelayMs: 300_000,
-    };
-    const completed = completedIntentIds(checkpoint);
-    for (const intent of selectedIntents) {
-      if (completed.has(intent.id)) {
-        console.log(`Intent ${intent.id}: skipped (already has a verified answer).`);
-        continue;
+    state.step = "read intent data";
+    const intents = JSON.parse(await readFile(resolve(root, "data", "intents.json"), "utf8"));
+    state.intents = intents;
+    let checkpoint;
+    let selectedIntents;
+    if (options.resume) {
+      state.step = "read resume checkpoint";
+      checkpoint = await readCheckpoint(checkpointPath);
+      if (!options.modelCallGapExplicit) {
+        options.modelCallGapMs = checkpoint.modelCallGapMs;
       }
-      try {
-        runControl.assertWithinDeadline();
-      } catch (error) {
-        if (error instanceof RunDeadlineExceededError) {
-          fatalCode = "MAX_RUNTIME_EXCEEDED";
+      if (!options.maxRuntimeExplicit) {
+        options.maxRuntimeMs = checkpoint.maxRuntimeMs;
+      }
+      const byId = new Map(intents.map((intent) => [intent.id, intent]));
+      const savedSelection = checkpoint.selectedIntentIds.map((id) => byId.get(id));
+      if (savedSelection.some((intent) => !intent)) {
+        throw new EvalFailure("RESUME_CHECKPOINT_UNKNOWN_INTENT");
+      }
+      selectedIntents = options.selectionExplicit
+        ? await selectIntents(options, intents)
+        : savedSelection;
+      const selectedIds = selectedIntents.map((intent) => intent.id);
+      if (
+        selectedIds.length !== checkpoint.selectedIntentIds.length ||
+        selectedIds.some((id, index) => id !== checkpoint.selectedIntentIds[index])
+      ) {
+        throw new EvalFailure("RESUME_INTENT_SET_MISMATCH");
+      }
+    } else {
+      state.step = "select intents";
+      selectedIntents = await selectIntents(options, intents);
+      checkpoint = createCheckpoint(
+        selectedIntents.map((intent) => intent.id),
+        new Date().toISOString(),
+        options,
+      );
+    }
+    state.selectedIntents = selectedIntents;
+    checkpoint.modelCallGapMs = options.modelCallGapMs;
+    checkpoint.maxRuntimeMs = options.maxRuntimeMs;
+    state.checkpoint = checkpoint;
+    const runControl = createRunControl({
+      modelCallGapMs: options.modelCallGapMs,
+      maxRuntimeMs: options.maxRuntimeMs,
+      elapsedBeforeMs: checkpoint.elapsedMs,
+      lastModelCallAt: checkpoint.lastModelCallAt,
+    });
+    state.runControl = runControl;
+    state.step = "write initial checkpoint";
+    await writeCheckpoint(checkpointPath, checkpoint);
+    state.step = "write initial partial report";
+    await persistRunReport(options, selectedIntents, checkpoint, null);
+
+    state.step = "read restaurant descriptions";
+    const restaurantData = JSON.parse(
+      await readFile(resolve(root, "data", "restaurants.json"), "utf8"),
+    );
+    const descriptions = restaurantData
+      .map((restaurant) => restaurant.description)
+      .filter((description) => typeof description === "string");
+    let fatalCode = null;
+    let failureDiagnostic = null;
+    let pool;
+
+    try {
+      state.step = "validate database configuration";
+      if (!process.env.DATABASE_URL) throw new EvalFailure("DATABASE_URL_NOT_CONFIGURED");
+      state.step = "check API and web health";
+      await requireHealthyServices(options.apiUrl, options.webUrl);
+      state.step = "connect to database";
+      pool = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        connectionTimeoutMillis: 10_000,
+        max: 2,
+      });
+      await pool.query("SELECT 1");
+
+      const dependencies = {
+        ...options,
+        pool,
+        descriptions,
+        runControl,
+        onModelCallFinished: async () => {
+          checkpoint.lastModelCallAt = runControl.lastModelCallAt();
+          checkpoint.elapsedMs = Math.max(checkpoint.elapsedMs, runControl.elapsedMs());
+          await writeCheckpoint(checkpointPath, checkpoint);
+        },
+        maxRetryDelayMs: 300_000,
+      };
+      const completed = completedIntentIds(checkpoint);
+      for (const intent of selectedIntents) {
+        if (completed.has(intent.id)) {
+          console.log(`Intent ${intent.id}: skipped (already has a verified answer).`);
+          continue;
+        }
+        state.step = `check runtime before intent ${intent.id}`;
+        try {
+          runControl.assertWithinDeadline();
+        } catch (error) {
+          if (error instanceof RunDeadlineExceededError) {
+            fatalCode = "MAX_RUNTIME_EXCEEDED";
+            failureDiagnostic = createFailureDiagnostic(error, state.step);
+            break;
+          }
+          throw error;
+        }
+
+        state.step = `run intent ${intent.id}`;
+        const result = await runIntent(intent, dependencies);
+        checkpoint = upsertCheckpointResult(
+          checkpoint,
+          result,
+          runControl.elapsedMs(),
+        );
+        state.checkpoint = checkpoint;
+        checkpoint.modelCallGapMs = options.modelCallGapMs;
+        checkpoint.maxRuntimeMs = options.maxRuntimeMs;
+        state.step = `write checkpoint for intent ${intent.id}`;
+        await writeCheckpoint(checkpointPath, checkpoint);
+        state.step = `write progress report for intent ${intent.id}`;
+        await persistRunReport(options, selectedIntents, checkpoint, fatalCode);
+        console.log(
+          `Intent ${result.id}: ${result.taskSuccess ? "PASS" : "FAIL"}; ` +
+          `${result.realModelAnswer ? "real answer" : "no real answer"}; ` +
+          `${result.toolCallCount} tool calls; ${Math.round(result.latencyMs)} ms; ` +
+          `${result.retries} rate-limit retries.`,
+        );
+        if (result.failureDiagnostic) {
+          console.error(formatFailureDiagnostic(result.failureDiagnostic));
+        }
+        if (result.failureCode === "DAILY_QUOTA_EXHAUSTED") {
+          fatalCode = "DAILY_QUOTA_EXHAUSTED";
+          failureDiagnostic = result.failureDiagnostic;
+          console.error(
+            "Daily provider quota exhausted. The run stopped immediately without retrying. " +
+            "Resume later with --resume.",
+          );
+          process.exitCode = 1;
           break;
         }
-        throw error;
+        if (result.failureCode === "MAX_RUNTIME_EXCEEDED") {
+          fatalCode = "MAX_RUNTIME_EXCEEDED";
+          failureDiagnostic = result.failureDiagnostic;
+          process.exitCode = 1;
+          break;
+        }
+        if (result.failureCode === "CHAT_HTTP_503" || result.failureCode === "EVAL_TOKEN_HTTP_503") {
+          fatalCode = "GENIE_SERVER_CONFIGURATION_UNAVAILABLE";
+          failureDiagnostic = result.failureDiagnostic;
+          break;
+        }
       }
-
-      const result = await runIntent(intent, dependencies);
-      checkpoint = upsertCheckpointResult(
-        checkpoint,
-        result,
-        runControl.elapsedMs(),
-      );
-      checkpoint.modelCallGapMs = options.modelCallGapMs;
-      checkpoint.maxRuntimeMs = options.maxRuntimeMs;
-      await writeCheckpoint(checkpointPath, checkpoint);
-      await persistRunReport(options, selectedIntents, checkpoint, fatalCode);
-      console.log(
-        `Intent ${result.id}: ${result.taskSuccess ? "PASS" : "FAIL"}; ` +
-        `${result.realModelAnswer ? "real answer" : "no real answer"}; ` +
-        `${result.toolCallCount} tool calls; ${Math.round(result.latencyMs)} ms; ` +
-        `${result.retries} rate-limit retries.`,
-      );
-      if (result.failureCode === "DAILY_QUOTA_EXHAUSTED") {
-        fatalCode = "DAILY_QUOTA_EXHAUSTED";
+    } catch (error) {
+      failureDiagnostic = createFailureDiagnostic(error, state.step);
+      fatalCode = error instanceof DailyQuotaError
+        ? "DAILY_QUOTA_EXHAUSTED"
+        : failureDiagnostic.code;
+      checkpoint.failureDiagnostic = failureDiagnostic;
+      console.error(formatFailureDiagnostic(failureDiagnostic));
+      if (error instanceof DailyQuotaError) {
         console.error(
           "Daily provider quota exhausted. The run stopped immediately without retrying. " +
           "Resume later with --resume.",
         );
+      }
+      process.exitCode = 1;
+    } finally {
+      if (pool) {
+        state.step = "close database connection";
+        try {
+          await pool.end();
+        } catch (error) {
+          const diagnostic = createFailureDiagnostic(error, state.step);
+          console.error(formatFailureDiagnostic(diagnostic));
+          fatalCode = fatalCode ?? "DATABASE_CLEANUP_FAILED";
+          failureDiagnostic = failureDiagnostic ?? diagnostic;
+          checkpoint.failureDiagnostic = failureDiagnostic;
+          process.exitCode = 1;
+        }
+      }
+      checkpoint.elapsedMs = Math.max(checkpoint.elapsedMs, runControl.elapsedMs());
+      if (failureDiagnostic) checkpoint.failureDiagnostic = failureDiagnostic;
+      try {
+        state.step = "write final checkpoint";
+        await writeCheckpoint(checkpointPath, checkpoint);
+        state.step = "write final report";
+        await persistRunReport(options, selectedIntents, checkpoint, fatalCode);
+      } catch (error) {
+        const diagnostic = createFailureDiagnostic(error, state.step);
+        console.error(formatFailureDiagnostic(diagnostic));
         process.exitCode = 1;
-        break;
       }
-      if (result.failureCode === "MAX_RUNTIME_EXCEEDED") {
-        fatalCode = "MAX_RUNTIME_EXCEEDED";
-        process.exitCode = 1;
-        break;
-      }
-      if (result.failureCode === "CHAT_HTTP_503" || result.failureCode === "EVAL_TOKEN_HTTP_503") {
-        fatalCode = "GENIE_SERVER_CONFIGURATION_UNAVAILABLE";
-        break;
-      }
+    }
+
+    const complete = hasRealAnswersForAll(
+      checkpoint.selectedIntentIds,
+      checkpoint.results,
+    );
+    console.log(complete
+      ? `Evaluation report written to evals/results.md (${checkpoint.results.filter((result) => result.taskSuccess).length}/${checkpoint.results.length} task checks passed).`
+      : `Partial evaluation report written to evals/results.partial.md (${checkpoint.results.filter((result) => result.realModelAnswer).length}/${selectedIntents.length} verified answers).`);
+    if (!complete || fatalCode || checkpoint.results.some((result) => !result.taskSuccess)) {
+      process.exitCode = 1;
     }
   } catch (error) {
-    fatalCode = typeof error?.code === "string"
-      ? error.code
-      : error instanceof EvalFailure
-        ? error.code
-        : "EVAL_PRECHECK_FAILED";
-    if (error instanceof DailyQuotaError) {
-      fatalCode = "DAILY_QUOTA_EXHAUSTED";
-      console.error(
-        "Daily provider quota exhausted. The run stopped immediately without retrying. " +
-        "Resume later with --resume.",
-      );
-    }
-    process.exitCode = 1;
-  } finally {
-    if (pool) await pool.end().catch(() => {
-      fatalCode = fatalCode ?? "DATABASE_CLEANUP_FAILED";
-      process.exitCode = 1;
-    });
-    checkpoint.elapsedMs = Math.max(checkpoint.elapsedMs, runControl.elapsedMs());
     try {
-      await writeCheckpoint(checkpointPath, checkpoint);
-      await persistRunReport(options, selectedIntents, checkpoint, fatalCode);
-    } catch {
-      console.error("Could not save the eval checkpoint or report.");
-      process.exitCode = 1;
+      await recordRunnerFailure({
+        error,
+        step: state.step,
+        options: state.options,
+        intents: state.selectedIntents,
+        results: state.checkpoint?.results ?? [],
+        startedAt: state.checkpoint?.startedAt ?? new Date().toISOString(),
+      });
+    } catch (reportError) {
+      console.error(formatFailureDiagnostic(
+        createFailureDiagnostic(reportError, "write partial report"),
+      ));
     }
-  }
-
-  const complete = hasRealAnswersForAll(
-    checkpoint.selectedIntentIds,
-    checkpoint.results,
-  );
-  console.log(complete
-    ? `Evaluation report written to evals/results.md (${checkpoint.results.filter((result) => result.taskSuccess).length}/${checkpoint.results.length} task checks passed).`
-    : `Partial evaluation report written to evals/results.partial.md (${checkpoint.results.filter((result) => result.realModelAnswer).length}/${selectedIntents.length} verified answers).`);
-  if (!complete || fatalCode || checkpoint.results.some((result) => !result.taskSuccess)) {
     process.exitCode = 1;
   }
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : null;
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  main().catch(() => {
-    console.error("Evaluation runner failed. See the partial report for the sanitized status.");
+  main().catch(async (error) => {
+    const diagnostic = createFailureDiagnostic(error, "write runner failure report");
+    console.error(formatFailureDiagnostic(diagnostic));
+    try {
+      await writeEvaluationReport({
+        resultsPath,
+        partialResultsPath,
+        content: [
+          "# Genie end-to-end evaluation results",
+          "",
+          "**PARTIAL RUN — the runner failed before completing the selected intents.**",
+          "",
+          `- Failure detail: ${formatFailureDiagnostic(diagnostic)}`,
+          "",
+        ].join("\n"),
+        complete: false,
+      });
+    } catch (reportError) {
+      console.error(formatFailureDiagnostic(
+        createFailureDiagnostic(reportError, "write partial report"),
+      ));
+    }
     process.exitCode = 1;
   });
 }

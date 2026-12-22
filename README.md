@@ -48,8 +48,9 @@ the first 25 sample intents against the real Genie route and database:
 npm run eval
 ```
 
-Use `npm run eval -- --ids 1,5,12` to run selected intent ids, `--limit 10` to
-run the first ten, or `--all` to run the full fixture set. Intent 41 checks the
+Use `npm run eval -- --intents 1,5,12` (or `--ids 1,5,12`) to run selected
+intent ids, `--limit 10` to run the first ten, or `--all` to run the full
+fixture set. Intent 41 checks the
 high-value path in Hyderabad; intents 5 and 15 cover dishes missing from their
 requested cities. Rate-limited requests
 are retried with exponential delay; daily-quota exhaustion stops the run without

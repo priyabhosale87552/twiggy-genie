@@ -3,6 +3,7 @@ export class RateLimitError extends Error {
     super("The Genie request was rate-limited.");
     this.name = "RateLimitError";
     this.retryAfterMs = retryAfterMs;
+    this.code = "RATE_LIMITED";
   }
 }
 
@@ -10,6 +11,7 @@ export class DailyQuotaError extends Error {
   constructor() {
     super("The model provider's daily quota is exhausted.");
     this.name = "DailyQuotaError";
+    this.code = "DAILY_QUOTA_EXHAUSTED";
   }
 }
 
