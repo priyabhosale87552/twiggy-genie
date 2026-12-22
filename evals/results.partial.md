@@ -2,7 +2,7 @@
 
 **PARTIAL RUN — not all selected intents received a verified answer; this is not a final results report.**
 
-- Run started: 2026-12-22T14:36:05.774Z
+- Run started: 2026-12-22T14:50:18.988Z
 - Run outcome: PARTIAL (DAILY_QUOTA_EXHAUSTED)
 - Failure detail: Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED
 - Model: gemini-3.5-flash-lite
@@ -12,7 +12,7 @@
 - Task success: 0/1 (0.0%)
 - Constraint violations: 0
 - Average tool calls per intent: 0.00
-- Average end-to-end chat latency: 15221 ms
+- Average end-to-end chat latency: 13271 ms
 - Estimated total model cost: $0.000000 USD
 - Rate-limit retries: 0
 - Diet checks: 0/0
@@ -34,7 +34,7 @@
 
 | Intent | Real answer | Task success | Violations | Tool calls | Retries | Latency (ms) | Estimated cost | Machine checks |
 |---:|:---:|:---:|---:|---:|---:|---:|---:|---|
-| 1 | NO | FAIL | 0 (none) | 0 | 0 | 15221 | $0.000000 | none; DAILY_QUOTA_EXHAUSTED; Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED |
+| 1 | NO | FAIL | 0 (none) | 0 | 0 | 13271 | $0.000000 | none; DAILY_QUOTA_EXHAUSTED; Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED |
 
 ## Method
 

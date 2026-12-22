@@ -41,6 +41,11 @@ clarifying prompt before the server creates any MCP tools for that turn.
 
 ## End-to-end evaluations
 
+Genie's server-side provider is selected with `GENIE_PROVIDER=google` or
+`GENIE_PROVIDER=groq` (Google is the default). Set `GENIE_MODEL` to the chosen
+provider's model name and provide its key with `GOOGLE_GENERATIVE_AI_API_KEY`
+or `GROQ_API_KEY`; the unselected provider's key is not required.
+
 Start the API and web app with the model configured on the web server, then run
 the first 25 sample intents against the real Genie route and database:
 

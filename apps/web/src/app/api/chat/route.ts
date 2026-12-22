@@ -1,4 +1,3 @@
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { ModelMessage } from "ai";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
@@ -11,6 +10,10 @@ import {
   type ServerToolActivity,
 } from "@/server/genie-agent";
 import { createAuthenticatedMcpClient } from "@/server/mcp-client";
+import {
+  createGenieLanguageModel,
+  resolveGenieModelConfiguration,
+} from "@/server/genie-model";
 import { logRedactedError } from "@/server/redacted-error";
 import { approvalSessionKey } from "@/server/chat-session";
 import {
@@ -54,16 +57,17 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "The chat request format is invalid." }, { status: 400 });
   }
 
-  const genieModel = process.env.GENIE_MODEL;
-  const googleApiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-  if (!genieModel || !googleApiKey) {
+  const modelConfiguration = resolveGenieModelConfiguration();
+  if (!modelConfiguration.ok) {
     console.error(
-      `[genie config] GOOGLE_GENERATIVE_AI_API_KEY=${googleApiKey ? "set" : "not set"}; ` +
-      `GENIE_MODEL=${genieModel ? "set" : "not set"}; ` +
+      `[genie config] provider=${modelConfiguration.provider}; ` +
+      `GENIE_MODEL=${modelConfiguration.modelConfigured ? "set" : "not set"}; ` +
+      `${modelConfiguration.apiKeyName ?? "provider API key"}=` +
+      `${modelConfiguration.apiKeyConfigured ? "set" : "not set"}; ` +
       `TWIGGY_API_URL=${process.env.TWIGGY_API_URL ? "set" : "not set (default used)"}`,
     );
     return NextResponse.json(
-      { error: "Configure GENIE_MODEL and GOOGLE_GENERATIVE_AI_API_KEY on the server." },
+      { error: "Configure a supported Genie provider, its API key, and GENIE_MODEL on the server." },
       { status: 503 },
     );
   }
@@ -142,7 +146,7 @@ export async function POST(request: Request): Promise<Response> {
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
     });
-    const model = createGoogleGenerativeAI({ apiKey: googleApiKey })(genieModel);
+    const model = createGenieLanguageModel(modelConfiguration);
     const result = await streamGenieTurn({
       model,
       messages,
@@ -193,6 +197,7 @@ export async function POST(request: Request): Promise<Response> {
     logRedactedError("genie chat setup", error, [
       token,
       process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+      process.env.GROQ_API_KEY ?? "",
       process.env.DATABASE_URL ?? "",
       process.env.TWIGGY_API_URL ?? "",
       process.env.TWIGGY_MCP_URL ?? "",

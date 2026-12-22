@@ -288,6 +288,7 @@ export async function streamGenieTurn(input: {
       logRedactedError("genie MCP cleanup", error, [
         ...(input.redactionSecrets ?? []),
         process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+        process.env.GROQ_API_KEY ?? "",
         process.env.DATABASE_URL ?? "",
       ]);
     }
@@ -312,6 +313,7 @@ export async function streamGenieTurn(input: {
       logRedactedError("genie stream", error, [
         ...(input.redactionSecrets ?? []),
         process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+        process.env.GROQ_API_KEY ?? "",
         process.env.DATABASE_URL ?? "",
       ]);
       await closeMcp();

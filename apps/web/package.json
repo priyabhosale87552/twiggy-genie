@@ -10,10 +10,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@next/env": "^16.5.3",
     "@ai-sdk/google": "^4.0.147",
+    "@ai-sdk/groq": "^4.0.101",
     "@ai-sdk/react": "^4.0.212",
     "@modelcontextprotocol/client": "^2.6.0",
+    "@next/env": "^16.5.3",
     "ai": "^7.1.16",
     "next": "^16.5.3",
     "react": "^19.3.1",
