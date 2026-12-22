@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CartRestaurantMismatchError,
+  OrderBudgetExceededError,
   RestaurantUnavailableError,
   UnsafeDishError,
   UserProfileNotFoundError,
@@ -137,6 +138,8 @@ class MemoryOrderStore implements OrderStore, OrderTransaction {
     userId: string,
     cart: OrderCart,
     totalPrice: number,
+    budgetLimit: number | null,
+    budgetIsOverride: boolean,
     _createdAt: Date,
     expiresAt: Date,
   ): Promise<string> {
@@ -147,6 +150,8 @@ class MemoryOrderStore implements OrderStore, OrderTransaction {
       cartId: cart.id,
       cartRevision: cart.revision,
       totalPrice,
+      budgetLimit,
+      budgetIsOverride,
       expiresAt,
       consumedAt: null,
       hasOrder: false,
@@ -375,6 +380,49 @@ describe("order services", () => {
     expect(boundaryPreview.requiresHighValueConfirmation).toBe(false);
     await expect(boundary.services.placeOrder("user-a", boundaryPreview.confirmationId))
       .resolves.toMatchObject({ total: 2000 });
+  });
+
+  it("warns on profile budget but enforces stated limits at preview and placement", async () => {
+    const profileBudget = makeFixture();
+    profileBudget.store.profiles.get("user-a")!.budget = 300;
+    profileBudget.store.carts.get("user-a")!.items[0]!.unitPrice = 301;
+    const profilePreview = await profileBudget.services.previewOrder("user-a");
+    expect(profilePreview).toMatchObject({
+      total: 301,
+      profileBudget: 300,
+      exceedsProfileBudget: true,
+      requiresHighValueConfirmation: false,
+    });
+    await expect(
+      profileBudget.services.placeOrder("user-a", profilePreview.confirmationId),
+    ).resolves.toMatchObject({ total: 301 });
+
+    const explicitBudget = makeFixture();
+    explicitBudget.store.profiles.get("user-a")!.budget = 300;
+    const preview = await explicitBudget.services.previewOrder("user-a", 500);
+    expect(preview).toMatchObject({
+      total: 343,
+      profileBudget: 300,
+      exceedsProfileBudget: true,
+    });
+    await expect(
+      explicitBudget.services.placeOrder("user-a", preview.confirmationId),
+    ).resolves.toMatchObject({ total: 343 });
+
+    const statedBudget = makeFixture();
+    await expect(
+      statedBudget.services.previewOrder("user-a", 300),
+    ).rejects.toBeInstanceOf(OrderBudgetExceededError);
+
+    const stricterStoredLimit = makeFixture();
+    const highLimitPreview = await stricterStoredLimit.services.previewOrder("user-a", 500);
+    const confirmation = stricterStoredLimit.store.confirmations.get(
+      highLimitPreview.confirmationId,
+    )!;
+    confirmation.budgetLimit = 300;
+    await expect(
+      stricterStoredLimit.services.placeOrder("user-a", highLimitPreview.confirmationId),
+    ).rejects.toBeInstanceOf(OrderBudgetExceededError);
   });
 
   it("tracks only the user's order and derives status from elapsed time", async () => {

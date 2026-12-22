@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CartRestaurantMismatchError,
   createCommerceServices,
+  OrderBudgetExceededError,
   RestaurantUnavailableError,
   UnsafeDishError,
   UserProfileNotFoundError,
@@ -90,6 +91,7 @@ class MemoryCommerceStore implements CommerceStore {
     restaurantId: string,
     dishId: string,
     quantity: number,
+    budgetLimit: number | null = null,
   ): Promise<void> {
     const items = this.carts.get(userId) ?? [];
     const currentItem = items.find((item) => item.dishId === dishId);
@@ -132,6 +134,10 @@ class MemoryCommerceStore implements CommerceStore {
     const nextItems = currentItem
       ? items.map((item) => item.dishId === dishId ? newItem : item)
       : [...items, newItem];
+    const total = nextItems.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0);
+    if (budgetLimit !== null && total > budgetLimit) {
+      throw new OrderBudgetExceededError(budgetLimit);
+    }
     this.carts.set(userId, nextItems);
   }
 }
@@ -232,6 +238,27 @@ describe("commerce services", () => {
       .toMatchObject({ total: 360, items: [{ quantity: 3 }] });
     expect(await services.setCartQuantity("user-a", "R001", "D0001", 0))
       .toEqual({ restaurantId: null, items: [], total: 0 });
+  });
+
+  it("does not block on the profile budget but enforces a stated request limit", async () => {
+    const store = makeStore();
+    store.profiles.get("user-a")!.budget = 200;
+    const services = makeServices(store);
+
+    await expect(services.setCartQuantity("user-a", "R001", "D0001", 2))
+      .resolves.toMatchObject({ total: 240 });
+    await expect(services.setCartQuantity("user-a", "R001", "D0001", 3, 300))
+      .rejects.toBeInstanceOf(OrderBudgetExceededError);
+    await expect(services.setCartQuantity("user-a", "R001", "D0001", 3, 400))
+      .resolves.toMatchObject({ total: 360 });
+    await expect(services.setCartQuantity("user-a", "R001", "D0001", 0))
+      .resolves.toEqual({ restaurantId: null, items: [], total: 0 });
+  });
+
+  it("rejects request budgets that cannot be stored in the database", async () => {
+    await expect(
+      makeServices().setCartQuantity("user-a", "R001", "D0001", 1, 2_147_483_648),
+    ).rejects.toThrow("Budget limit must be a non-negative 32-bit integer.");
   });
 
   it("derives the restaurant from the dish id when adding without a restaurant id", async () => {

@@ -3,7 +3,7 @@ import { redactErrorMessage } from "./redacted-error";
 
 describe("redacted server errors", () => {
   it("preserves diagnostic details while removing supplied and recognizable credentials", () => {
-    const apiKey = "";
+    const apiKey = "fake-google-key-1234567890";
     const token = "opaque-user-token";
     const error = new Error(
       `Gemini returned 401 for ${apiKey}; Bearer ${token}; https://host.test/path?key=${apiKey}`,

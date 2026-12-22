@@ -14,6 +14,7 @@ import { createAuthenticatedMcpClient } from "@/server/mcp-client";
 import { logRedactedError } from "@/server/redacted-error";
 import { approvalSessionKey } from "@/server/chat-session";
 import { previewAfterCartChange } from "@/server/order-confirmation";
+import { extractBudgetLimit } from "@/server/request-budget";
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "@/server/chat-storage";
 import { parseChatRequest } from "@/server/chat-request";
 
@@ -77,6 +78,19 @@ export async function POST(request: Request): Promise<Response> {
     messages.push({ role: "user", content: savedUserMessage.content });
 
     const ledger = getApprovalLedger(approvalSessionKey(token, chatId));
+    const requestBudget = extractBudgetLimit(text);
+    if (requestBudget !== undefined) {
+      ledger.setRequestBudgetLimit(requestBudget);
+    } else if (ledger.getRequestBudgetLimit() === null) {
+      for (const message of [...storedMessages].reverse()) {
+        if (message.role !== "user") continue;
+        const previousBudget = extractBudgetLimit(message.content);
+        if (previousBudget !== undefined) {
+          ledger.setRequestBudgetLimit(previousBudget);
+          break;
+        }
+      }
+    }
     ledger.beginUserMessage(text);
 
     const { client, transport } = createAuthenticatedMcpClient(token);

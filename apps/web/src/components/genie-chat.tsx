@@ -182,6 +182,12 @@ function OrderPreview({
         <span>Total</span>
         <strong>{money.format(preview.total)}</strong>
       </div>
+      {preview.exceedsProfileBudget && preview.profileBudget !== null && (
+        <p className="preview-note" role="status">
+          This order exceeds your default budget of {money.format(preview.profileBudget)}.
+          Would you like to continue?
+        </p>
+      )}
       <p className="preview-note">Estimated delivery: {preview.etaMinutes} minutes</p>
       {preview.requiresHighValueConfirmation && (
         <p className="preview-note">

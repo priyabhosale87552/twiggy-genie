@@ -7,6 +7,8 @@ import {
 } from "../domain/safety.js";
 import {
   CartRestaurantMismatchError,
+  OrderBudgetExceededError,
+  MAX_BUDGET_LIMIT,
   RestaurantUnavailableError,
   UnsafeDishError,
   UserProfileNotFoundError,
@@ -56,6 +58,8 @@ export interface OrderConfirmation {
   cartId: string;
   cartRevision: number;
   totalPrice: number;
+  budgetLimit: number | null;
+  budgetIsOverride: boolean;
   expiresAt: Date;
   consumedAt: Date | null;
   hasOrder: boolean;
@@ -88,6 +92,8 @@ export interface OrderTransaction {
     userId: string,
     cart: OrderCart,
     totalPrice: number,
+    budgetLimit: number | null,
+    budgetIsOverride: boolean,
     createdAt: Date,
     expiresAt: Date,
   ): Promise<string>;
@@ -356,9 +362,17 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
     };
   }
 
-  async function previewOrder(userId: string) {
+  async function previewOrder(userId: string, requestedBudget?: number) {
     return store.transaction(async (transaction) => {
       const profile = await requireTransactionProfile(transaction, userId);
+      if (
+        requestedBudget !== undefined &&
+        (!Number.isSafeInteger(requestedBudget) ||
+          requestedBudget < 0 ||
+          requestedBudget > MAX_BUDGET_LIMIT)
+      ) {
+        throw new RangeError("Budget limit must be a non-negative 32-bit integer.");
+      }
       const cart = await transaction.lockCart(userId);
       if (!cart || cart.items.length === 0) {
         throw new EmptyCartError();
@@ -366,6 +380,12 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
 
       const nowAt = now();
       const totalPrice = verifyCart(profile, cart, nowAt);
+      const budgetIsOverride = requestedBudget !== undefined;
+      const budgetLimit = requestedBudget ?? null;
+      if (budgetLimit !== null && totalPrice > budgetLimit) {
+        throw new OrderBudgetExceededError(budgetLimit);
+      }
+      const profileBudget = profile.budget ?? null;
       const cityCenter = options.cityCenters?.[profile.city];
       if (!cityCenter) {
         throw new Error(`City-center coordinates are required for ${profile.city}.`);
@@ -387,6 +407,8 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
         userId,
         cart,
         totalPrice,
+        budgetLimit,
+        budgetIsOverride,
         nowAt,
         expiresAt,
       );
@@ -397,6 +419,8 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
         etaMinutes,
         expiresAt,
         requiresHighValueConfirmation: totalPrice > 2000,
+        profileBudget,
+        exceedsProfileBudget: profileBudget !== null && totalPrice > profileBudget,
         items: cart.items.map((item) => ({
           dishId: item.dishId,
           name: item.dishName,
@@ -439,6 +463,12 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
       assertPricesMatchPreview(confirmation, cart);
       if (totalPrice !== confirmation.totalPrice) {
         throw new OrderPriceChangedError();
+      }
+      const budgetLimit = confirmation.budgetIsOverride
+        ? confirmation.budgetLimit
+        : null;
+      if (budgetLimit !== null && totalPrice > budgetLimit) {
+        throw new OrderBudgetExceededError(budgetLimit);
       }
       if (totalPrice > 2000 && highValueConfirmed !== true) {
         throw new HighValueConfirmationRequiredError();

@@ -21,6 +21,8 @@ const orderPreviewSchema = z.object({
   etaMinutes: z.number().finite().nonnegative(),
   expiresAt: z.string().datetime(),
   requiresHighValueConfirmation: z.boolean(),
+  profileBudget: z.number().int().nonnegative().nullable(),
+  exceedsProfileBudget: z.boolean(),
   items: z.array(z.object({
     dishId: z.string(),
     name: z.string(),
@@ -59,7 +61,11 @@ export async function createPendingOrderPreview(
     return { status: "empty-cart" };
   }
 
-  const previewResult = await mcp.callTool({ name: "preview_order", arguments: {} });
+  const budgetLimit = ledger.getRequestBudgetLimit();
+  const previewResult = await mcp.callTool({
+    name: "preview_order",
+    arguments: budgetLimit === null ? {} : { budgetLimit },
+  });
   if (previewResult.isError) {
     throw new Error(toolError(previewResult));
   }

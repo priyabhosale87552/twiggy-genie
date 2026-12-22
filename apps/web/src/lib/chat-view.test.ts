@@ -19,6 +19,8 @@ const preview = {
   etaMinutes: 35,
   expiresAt: "2026-12-21T15:00:00.000Z",
   requiresHighValueConfirmation: false,
+  profileBudget: null,
+  exceedsProfileBudget: false,
   items: cart.items,
 };
 
@@ -82,6 +84,22 @@ describe("chat presentation state", () => {
     }]);
 
     expect(state.preview).toEqual(preview);
+  });
+
+  it("preserves a server-calculated profile-budget warning in the preview", () => {
+    const warningPreview = {
+      ...preview,
+      profileBudget: 400,
+      exceedsProfileBudget: true,
+    };
+    const state = getChatViewState([
+      toolMessage("preview_order", warningPreview, "preview-call"),
+    ]);
+
+    expect(state.preview).toMatchObject({
+      profileBudget: 400,
+      exceedsProfileBudget: true,
+    });
   });
 
   it("clears the preview and cart after a successful order", () => {

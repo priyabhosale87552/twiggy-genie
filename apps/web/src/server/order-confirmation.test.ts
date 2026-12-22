@@ -144,6 +144,8 @@ describe("direct order confirmation", () => {
           etaMinutes: 35,
           expiresAt,
           requiresHighValueConfirmation: false,
+          profileBudget: null,
+          exceedsProfileBudget: false,
           items: [{
             dishId: "D0001",
             name: "Dosa",
@@ -196,6 +198,8 @@ describe("direct order confirmation", () => {
           etaMinutes: 35,
           expiresAt,
           requiresHighValueConfirmation: false,
+          profileBudget: null,
+          exceedsProfileBudget: false,
           items: [{
             dishId: "D0001",
             name: "Dosa",

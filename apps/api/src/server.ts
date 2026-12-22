@@ -1,3 +1,6 @@
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import dotenv from "dotenv";
 import { createApp } from "./app.js";
 import { createDatabasePool } from "./db/pool.js";
 import { createAuthService } from "./services/auth.js";
@@ -8,6 +11,10 @@ import { PostgresAuthStore } from "./services/postgres-auth-store.js";
 import { PostgresChatStore } from "./services/postgres-chat-store.js";
 import { PostgresCommerceStore } from "./services/postgres-commerce-store.js";
 import { PostgresOrderStore } from "./services/postgres-order-store.js";
+import { shouldEnforceRestaurantHours } from "./runtime-config.js";
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+dotenv.config({ path: resolve(repositoryRoot, ".env") });
 
 const port = Number(process.env.PORT ?? 3000);
 const pool = createDatabasePool();
@@ -20,8 +27,12 @@ const cityCenters = {
   Chennai: { lat: 13.0827, lng: 80.2707 },
   Pune: { lat: 18.5204, lng: 73.8567 },
 };
-const commerce = createCommerceServices(new PostgresCommerceStore(pool), { cityCenters });
-const orders = createOrderServices(new PostgresOrderStore(pool), { cityCenters });
+const enforceHours = shouldEnforceRestaurantHours(process.env.ENFORCE_HOURS);
+const commerce = createCommerceServices(new PostgresCommerceStore(pool), {
+  cityCenters,
+  enforceHours,
+});
+const orders = createOrderServices(new PostgresOrderStore(pool), { cityCenters, enforceHours });
 const chats = createChatServices(new PostgresChatStore(pool));
 const app = createApp(auth, { commerce, orders }, { chats, orders });
 

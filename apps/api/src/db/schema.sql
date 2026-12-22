@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS confirmations (
   cart_id uuid NOT NULL,
   cart_revision bigint NOT NULL CHECK (cart_revision >= 0),
   total_price integer NOT NULL CHECK (total_price >= 0),
+  budget_limit integer CHECK (budget_limit IS NULL OR budget_limit >= 0),
+  budget_is_override boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '10 minutes'),
   consumed_at timestamptz,
@@ -117,6 +119,12 @@ CREATE TABLE IF NOT EXISTS confirmations (
   UNIQUE (id, user_id),
   CHECK (expires_at > created_at)
 );
+
+ALTER TABLE confirmations
+  ADD COLUMN IF NOT EXISTS budget_limit integer
+    CHECK (budget_limit IS NULL OR budget_limit >= 0);
+ALTER TABLE confirmations
+  ADD COLUMN IF NOT EXISTS budget_is_override boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS confirmations_user_id_idx ON confirmations(user_id);
 

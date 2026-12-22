@@ -27,6 +27,8 @@ interface ConfirmationRow extends QueryResultRow {
   cart_id: string;
   cart_revision: number | string;
   total_price: number;
+  budget_limit: number | null;
+  budget_is_override: boolean;
   expires_at: Date;
   consumed_at: Date | null;
   has_order: boolean;
@@ -73,7 +75,7 @@ async function loadProfile(
   lock: "SHARE" | "UPDATE" | null,
 ): Promise<UserProfile | null> {
   const result = await queryable.query<ProfileRow>(
-    `SELECT city, diet, allergens
+    `SELECT city, diet, allergens, default_budget AS budget
      FROM profiles
      WHERE user_id = $1${lock ? ` FOR ${lock}` : ""}`,
     [userId],
@@ -183,6 +185,7 @@ class PostgresOrderTransaction implements OrderTransaction {
   async lockConfirmation(confirmationId: string): Promise<OrderConfirmation | null> {
     const result = await this.client.query<ConfirmationRow>(
       `SELECT c.id, c.user_id, c.cart_id, c.cart_revision, c.total_price,
+              c.budget_limit, c.budget_is_override,
               c.expires_at, c.consumed_at,
               EXISTS (SELECT 1 FROM orders o WHERE o.confirmation_id = c.id) AS has_order
        FROM confirmations c
@@ -209,6 +212,8 @@ class PostgresOrderTransaction implements OrderTransaction {
       cartId: row.cart_id,
       cartRevision: Number(row.cart_revision),
       totalPrice: row.total_price,
+      budgetLimit: row.budget_limit,
+      budgetIsOverride: row.budget_is_override,
       expiresAt: row.expires_at,
       consumedAt: row.consumed_at,
       hasOrder: row.has_order,
@@ -224,15 +229,27 @@ class PostgresOrderTransaction implements OrderTransaction {
     userId: string,
     cart: OrderCart,
     totalPrice: number,
+    budgetLimit: number | null,
+    budgetIsOverride: boolean,
     createdAt: Date,
     expiresAt: Date,
   ): Promise<string> {
     const result = await this.client.query<{ id: string }>(
       `INSERT INTO confirmations
-         (user_id, cart_id, cart_revision, total_price, created_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)
+         (user_id, cart_id, cart_revision, total_price, budget_limit,
+          budget_is_override, created_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING id`,
-      [userId, cart.id, cart.revision, totalPrice, createdAt, expiresAt],
+      [
+        userId,
+        cart.id,
+        cart.revision,
+        totalPrice,
+        budgetLimit,
+        budgetIsOverride,
+        createdAt,
+        expiresAt,
+      ],
     );
     const confirmationId = result.rows[0]?.id;
     if (!confirmationId) {

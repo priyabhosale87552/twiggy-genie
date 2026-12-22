@@ -130,6 +130,8 @@ function makeServices(): McpServices {
           etaMinutes: 20,
           expiresAt: new Date("2026-12-21T10:10:00Z"),
           requiresHighValueConfirmation: false,
+          profileBudget: null,
+          exceedsProfileBudget: false,
           items: cart.items,
         };
       }),
@@ -291,6 +293,8 @@ describe("MCP Streamable HTTP endpoint", () => {
     expect(preview.structuredContent).toMatchObject({
       confirmationId,
       requiresHighValueConfirmation: false,
+      profileBudget: null,
+      exceedsProfileBudget: false,
     });
 
     const placed = await client.callTool({
@@ -343,6 +347,34 @@ describe("MCP Streamable HTTP endpoint", () => {
       "fake-confirmation-id",
       undefined,
     );
+  });
+
+  it("passes a caller-stated budget to cart and preview services", async () => {
+    const services = makeServices();
+    const { server, url } = await startServer(services);
+    servers.push(server);
+    const { client, transport } = makeClient(url, userToken);
+    clients.push(client);
+    transports.push(transport);
+    await client.connect(transport);
+
+    await client.callTool({
+      name: "add_to_cart",
+      arguments: { dishId: "D0001", quantity: 1, budgetLimit: 100 },
+    });
+    await client.callTool({
+      name: "preview_order",
+      arguments: { budgetLimit: 100 },
+    });
+
+    expect(services.commerce.setCartQuantity).toHaveBeenCalledWith(
+      "user-a",
+      undefined,
+      "D0001",
+      1,
+      100,
+    );
+    expect(services.orders.previewOrder).toHaveBeenCalledWith("user-a", 100);
   });
 
   it("rejects tool arguments that try to supply a user id", async () => {

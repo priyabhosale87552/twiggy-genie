@@ -17,7 +17,7 @@ import {
   UnauthorizedTokenError,
   type AuthService,
 } from "./services/auth.js";
-import type { createCommerceServices } from "./services/commerce.js";
+import { MAX_BUDGET_LIMIT, type createCommerceServices } from "./services/commerce.js";
 import type { createOrderServices } from "./services/orders.js";
 import type { CartView } from "./services/commerce.js";
 
@@ -106,6 +106,8 @@ const previewSchema = z.object({
   etaMinutes: z.number(),
   expiresAt: z.string(),
   requiresHighValueConfirmation: z.boolean(),
+  profileBudget: z.number().int().nonnegative().nullable(),
+  exceedsProfileBudget: z.boolean(),
   items: z.array(z.object({
     dishId: z.string(),
     name: z.string(),
@@ -184,19 +186,22 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
         restaurantId: z.string().min(1).max(100).optional(),
         dishId: z.string().min(1).max(100),
         quantity: z.number().int().min(0),
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
       }).strict(),
       outputSchema: cartOutputSchema,
     },
-    async ({ restaurantId, dishId, quantity }) => ({
-      structuredContent: {
-        cart: await services.commerce.setCartQuantity(
+    async ({ restaurantId, dishId, quantity, budgetLimit }) => {
+      const cart = budgetLimit === undefined
+        ? await services.commerce.setCartQuantity(userId, restaurantId, dishId, quantity)
+        : await services.commerce.setCartQuantity(
           userId,
           restaurantId,
           dishId,
           quantity,
-        ),
-      },
-    }),
+          budgetLimit,
+        );
+      return { structuredContent: { cart } };
+    },
   );
 
   server.registerTool(
@@ -217,11 +222,15 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     "preview_order",
     {
       description: "Recheck the cart and create a time-limited confirmation for placing the order.",
-      inputSchema: z.object({}).strict(),
+      inputSchema: z.object({
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+      }).strict(),
       outputSchema: previewSchema,
     },
-    async () => {
-      const preview = await services.orders.previewOrder(userId);
+    async ({ budgetLimit }) => {
+      const preview = budgetLimit === undefined
+        ? await services.orders.previewOrder(userId)
+        : await services.orders.previewOrder(userId, budgetLimit);
       return {
         structuredContent: {
           ...preview,

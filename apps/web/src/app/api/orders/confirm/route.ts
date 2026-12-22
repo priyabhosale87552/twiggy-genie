@@ -13,6 +13,7 @@ import {
   createPendingOrderPreview,
 } from "@/server/order-confirmation";
 import { logRedactedError } from "@/server/redacted-error";
+import { extractBudgetLimit } from "@/server/request-budget";
 import {
   loadPersistedChat,
   saveAssistantChatMessage,
@@ -68,6 +69,16 @@ export async function POST(request: Request): Promise<Response> {
     return NextResponse.json({ error: "Could not save your approval message." }, { status: 502 });
   }
   const ledger = getApprovalLedger(approvalSessionKey(token, parsed.data.chatId));
+  if (ledger.getRequestBudgetLimit() === null && storedChat) {
+    for (const message of [...storedChat].reverse()) {
+      if (message.role !== "user") continue;
+      const requestBudget = extractBudgetLimit(message.content);
+      if (requestBudget !== undefined) {
+        ledger.setRequestBudgetLimit(requestBudget);
+        break;
+      }
+    }
+  }
   const { client, transport } = createAuthenticatedMcpClient(token);
   try {
     await client.connect(transport);

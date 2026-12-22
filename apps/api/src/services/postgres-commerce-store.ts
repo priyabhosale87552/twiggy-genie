@@ -1,6 +1,7 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import {
   CartRestaurantMismatchError,
+  OrderBudgetExceededError,
   type CartItemRecord,
   type CartRecord,
   type CommerceStore,
@@ -26,7 +27,7 @@ export class PostgresCommerceStore implements CommerceStore {
 
   async loadProfile(userId: string): Promise<UserProfile | null> {
     const result = await this.pool.query<ProfileRow>(
-      "SELECT city, diet, allergens FROM profiles WHERE user_id = $1",
+      "SELECT city, diet, allergens, default_budget AS budget FROM profiles WHERE user_id = $1",
       [userId],
     );
     return result.rows[0] ?? null;
@@ -104,6 +105,7 @@ export class PostgresCommerceStore implements CommerceStore {
     restaurantId: string,
     dishId: string,
     quantity: number,
+    budgetLimit: number | null = null,
   ): Promise<void> {
     const client = await this.pool.connect();
     try {
@@ -157,6 +159,28 @@ export class PostgresCommerceStore implements CommerceStore {
       );
       if (restaurantRows.rows.some((row) => row.restaurant_id !== restaurantId)) {
         throw new CartRestaurantMismatchError();
+      }
+
+      if (budgetLimit !== null) {
+        const totalResult = await client.query<{ total: number | string }>(
+          `SELECT COALESCE(SUM(ci.quantity * d.price), 0)::integer AS total
+           FROM cart_items ci
+           JOIN dishes d ON d.id = ci.dish_id
+           WHERE ci.cart_id = $1 AND ci.dish_id <> $2`,
+          [cartId, dishId],
+        );
+        const dishResult = await client.query<{ price: number }>(
+          "SELECT price FROM dishes WHERE id = $1 AND restaurant_id = $2",
+          [dishId, restaurantId],
+        );
+        const dishPrice = dishResult.rows[0]?.price;
+        if (dishPrice === undefined) {
+          throw new Error("The selected dish is no longer available.");
+        }
+        const projectedTotal = Number(totalResult.rows[0]?.total ?? 0) + dishPrice * quantity;
+        if (projectedTotal > budgetLimit) {
+          throw new OrderBudgetExceededError(budgetLimit);
+        }
       }
 
       await client.query(

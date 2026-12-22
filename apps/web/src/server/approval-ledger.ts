@@ -18,6 +18,23 @@ export class ApprovalLedger {
   private highValueApprovedTurn: number | null = null;
   private placementInProgress = false;
   private clarificationAsked = false;
+  private requestBudgetLimit: number | null = null;
+
+  setRequestBudgetLimit(limit: number): void {
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError("Request budget must be a non-negative integer.");
+    }
+    if (this.requestBudgetLimit !== limit) {
+      this.preview = null;
+      this.approvedTurn = null;
+      this.highValueApprovedTurn = null;
+    }
+    this.requestBudgetLimit = limit;
+  }
+
+  getRequestBudgetLimit(): number | null {
+    return this.requestBudgetLimit;
+  }
 
   beginUserMessage(message: string): number {
     this.turn += 1;

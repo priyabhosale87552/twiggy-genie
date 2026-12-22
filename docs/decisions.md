@@ -7,5 +7,5 @@
 - Cart is cleared after place_order, not after preview.
 - Dishes and variants are identified by dish id.
 - Cancel allowed only in PLACED or ACCEPTED.
-- is_open false is always blocked. Opening-hours check uses India time, behind ENFORCE_HOURS (default off).
+- is_open false is always blocked. Opening-hours checks use India time and are disabled by default; set ENFORCE_HOURS=true to enable them.
 - Order status timing is configurable.

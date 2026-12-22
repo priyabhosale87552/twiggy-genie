@@ -118,6 +118,45 @@ async function attemptPlacement(
 }
 
 describe("order approval enforcement with a fake model", () => {
+  it("invalidates a preview when the user's stated request budget changes", () => {
+    const ledger = new ApprovalLedger();
+    ledger.setRequestBudgetLimit(500);
+    ledger.recordPreview("preview-1", 400);
+
+    ledger.setRequestBudgetLimit(300);
+
+    expect(ledger.getPendingPreview()).toBeNull();
+  });
+
+  it("keeps the request budget server-side and injects it into cart calls", async () => {
+    const ledger = new ApprovalLedger();
+    ledger.setRequestBudgetLimit(250);
+    const mcp = createMcpClient();
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({
+      doStream: [
+        toolCallStream("add_to_cart", { dishId: "D0001", quantity: 1 }),
+        textStream("Added the dish."),
+      ],
+    });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "Add one dish." }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+
+    expect(JSON.stringify(tools.add_to_cart.inputSchema)).not.toContain("budgetLimit");
+    expect(JSON.stringify(tools.preview_order.inputSchema)).not.toContain("budgetLimit");
+    expect(mcp.callTool).toHaveBeenCalledWith({
+      name: "add_to_cart",
+      arguments: { dishId: "D0001", quantity: 1, budgetLimit: 250 },
+    });
+  });
+
   it("rejects placing an order in the same message as its preview", async () => {
     const ledger = new ApprovalLedger();
     ledger.beginUserMessage("Show me the total.");

@@ -7,10 +7,13 @@ import {
   type OpenStatusOptions,
 } from "../domain/safety.js";
 
+export const MAX_BUDGET_LIMIT = 2_147_483_647;
+
 export interface UserProfile {
   city: string;
   diet: unknown;
   allergens: unknown;
+  budget?: number | null;
 }
 
 export interface RestaurantRecord {
@@ -69,6 +72,7 @@ export interface CommerceStore {
     restaurantId: string,
     dishId: string,
     quantity: number,
+    budgetLimit?: number | null,
   ): Promise<void>;
 }
 
@@ -162,6 +166,13 @@ export class DishRestaurantMismatchError extends Error {
   constructor() {
     super("restaurantId does not match the restaurant that owns dishId.");
     this.name = "DishRestaurantMismatchError";
+  }
+}
+
+export class OrderBudgetExceededError extends Error {
+  constructor(readonly budgetLimit: number) {
+    super(`Order total exceeds the request budget limit of ${budgetLimit}.`);
+    this.name = "OrderBudgetExceededError";
   }
 }
 
@@ -364,11 +375,21 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     restaurantId: string | undefined,
     dishId: string,
     quantity: number,
+    requestedBudget?: number,
   ): Promise<CartView> {
     const profile = await loadProfile(userId);
     if (!Number.isSafeInteger(quantity) || quantity < 0) {
       throw new RangeError("Quantity must be a non-negative integer.");
     }
+    if (
+      requestedBudget !== undefined &&
+      (!Number.isSafeInteger(requestedBudget) ||
+        requestedBudget < 0 ||
+        requestedBudget > MAX_BUDGET_LIMIT)
+    ) {
+      throw new RangeError("Budget limit must be a non-negative 32-bit integer.");
+    }
+    const budgetLimit = requestedBudget ?? null;
 
     const dish = await store.getDish(dishId);
     if (dish && restaurantId !== undefined && restaurantId !== dish.restaurant_id) {
@@ -402,7 +423,13 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     if (!resolvedRestaurantId) {
       return toCartView(profile, await store.getCart(userId));
     }
-    await store.setCartQuantity(userId, resolvedRestaurantId, dishId, quantity);
+    await store.setCartQuantity(
+      userId,
+      resolvedRestaurantId,
+      dishId,
+      quantity,
+      budgetLimit,
+    );
     return toCartView(profile, await store.getCart(userId));
   }
 

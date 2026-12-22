@@ -16,6 +16,8 @@ export interface OrderPreviewView {
   etaMinutes: number;
   expiresAt: string;
   requiresHighValueConfirmation: boolean;
+  profileBudget: number | null;
+  exceedsProfileBudget: boolean;
   items: CartView["items"];
 }
 
@@ -106,7 +108,12 @@ function parsePreview(value: unknown): OrderPreviewView | null {
     typeof value.etaMinutes !== "number" ||
     !Number.isFinite(value.etaMinutes) ||
     typeof value.expiresAt !== "string" ||
-    typeof value.requiresHighValueConfirmation !== "boolean"
+    typeof value.requiresHighValueConfirmation !== "boolean" ||
+    (value.profileBudget !== null &&
+      (typeof value.profileBudget !== "number" ||
+        !Number.isFinite(value.profileBudget) ||
+        value.profileBudget < 0)) ||
+    typeof value.exceedsProfileBudget !== "boolean"
   ) {
     return null;
   }
@@ -119,6 +126,8 @@ function parsePreview(value: unknown): OrderPreviewView | null {
       etaMinutes: value.etaMinutes,
       expiresAt: value.expiresAt,
       requiresHighValueConfirmation: value.requiresHighValueConfirmation,
+      profileBudget: value.profileBudget,
+      exceedsProfileBudget: value.exceedsProfileBudget,
       items,
     };
 }
