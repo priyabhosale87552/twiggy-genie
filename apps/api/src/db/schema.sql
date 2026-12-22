@@ -28,6 +28,34 @@ CREATE TABLE IF NOT EXISTS tokens (
 
 CREATE INDEX IF NOT EXISTS tokens_user_id_idx ON tokens(user_id);
 
+CREATE TABLE IF NOT EXISTS chats (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title text NOT NULL DEFAULT 'New chat',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS chats_user_updated_idx
+  ON chats(user_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  position bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+  chat_id uuid NOT NULL,
+  user_id uuid NOT NULL,
+  role text NOT NULL CHECK (role IN ('user', 'assistant')),
+  content text NOT NULL,
+  tool_activity jsonb NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(tool_activity) = 'array'),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (chat_id, user_id) REFERENCES chats(id, user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS chat_messages_user_chat_idx
+  ON chat_messages(user_id, chat_id, position);
+
 CREATE TABLE IF NOT EXISTS restaurants (
   id text PRIMARY KEY,
   name text NOT NULL,

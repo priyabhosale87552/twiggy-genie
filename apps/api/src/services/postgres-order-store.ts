@@ -54,6 +54,19 @@ interface OrderItemRow extends QueryResultRow {
   unit_price: number;
 }
 
+interface OrderHistoryRow extends QueryResultRow {
+  id: string;
+  user_id: string;
+  confirmation_id: string;
+  total_price: number;
+  created_at: Date;
+  status: OrderStatus;
+  dish_id: string | null;
+  dish_name: string | null;
+  quantity: number | null;
+  unit_price: number | null;
+}
+
 async function loadProfile(
   queryable: Pick<Pool, "query"> | PoolClient,
   userId: string,
@@ -90,9 +103,11 @@ async function readCart(
   const itemResult = await client.query<CartLineRow>(
     `SELECT ci.dish_id AS "dishId", d.restaurant_id AS "restaurantId",
             r.city AS "restaurantCity", r.is_open AS "restaurantIsOpen",
-            r.open_hours AS "restaurantOpenHours", d.name AS "dishName",
+           r.open_hours AS "restaurantOpenHours", r.lat AS "restaurantLat",
+           r.lng AS "restaurantLng", d.name AS "dishName",
             d.veg_type AS "vegType", d.jain_friendly AS "jainFriendly",
-            d.allergens, ci.quantity, d.price AS "unitPrice"
+           d.allergens, d.prep_minutes AS "prepMinutes",
+           ci.quantity, d.price AS "unitPrice"
      FROM cart_items ci
      JOIN dishes d ON d.id = ci.dish_id
      JOIN restaurants r ON r.id = d.restaurant_id
@@ -338,5 +353,47 @@ export class PostgresOrderStore implements OrderStore {
 
   getOrder(userId: string, orderId: string): Promise<StoredOrder | null> {
     return readOrder(this.pool, userId, orderId, false);
+  }
+
+  async listOrders(userId: string): Promise<StoredOrder[]> {
+    const result = await this.pool.query<OrderHistoryRow>(
+      `SELECT o.id, o.user_id, o.confirmation_id, o.total_price, o.created_at, o.status,
+              oi.dish_id, oi.dish_name, oi.quantity, oi.unit_price
+       FROM orders o
+       LEFT JOIN order_items oi ON oi.order_id = o.id
+       WHERE o.user_id = $1
+       ORDER BY o.created_at DESC, o.id, oi.dish_id`,
+      [userId],
+    );
+    const orders = new Map<string, StoredOrder>();
+    for (const row of result.rows) {
+      let order = orders.get(row.id);
+      if (!order) {
+        order = {
+          id: row.id,
+          userId: row.user_id,
+          confirmationId: row.confirmation_id,
+          totalPrice: row.total_price,
+          createdAt: row.created_at,
+          storedStatus: row.status,
+          items: [],
+        };
+        orders.set(row.id, order);
+      }
+      if (
+        row.dish_id !== null &&
+        row.dish_name !== null &&
+        row.quantity !== null &&
+        row.unit_price !== null
+      ) {
+        order.items.push({
+          dishId: row.dish_id,
+          dishName: row.dish_name,
+          quantity: row.quantity,
+          unitPrice: row.unit_price,
+        });
+      }
+    }
+    return [...orders.values()];
   }
 }

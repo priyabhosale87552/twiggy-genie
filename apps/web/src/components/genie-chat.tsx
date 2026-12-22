@@ -1,0 +1,855 @@
+"use client";
+
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport, type UIMessage } from "ai";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ProfilePanel } from "@/components/profile-panel";
+import { isExplicitOrderApproval } from "@/lib/order-approval-text";
+import {
+  getChatViewState,
+  getToolActivity,
+  isChatBusy,
+  parseCartView,
+  type CartView,
+  type OrderPreviewView,
+  type ToolActivity,
+} from "@/lib/chat-view";
+import {
+  parseChatHistory,
+  parseChatList,
+  parseChatSummary,
+  parseOrderList,
+  type ChatSummary,
+  type OrderListEntry,
+  type PersistedChatMessage,
+} from "@/lib/workspace-data";
+
+const money = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 0,
+});
+
+const toolLabels: Record<string, string> = {
+  search_restaurants: "Search restaurants",
+  get_menu: "Get menu",
+  add_to_cart: "Update cart",
+  view_cart: "View cart",
+  preview_order: "Preview order",
+  place_order: "Place order",
+  track_order: "Track order",
+  cancel_order: "Cancel order",
+};
+
+function displayState(state: string): string {
+  return state.replaceAll("-", " ");
+}
+
+function jsonForDisplay(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return "Could not display tool input.";
+  }
+}
+
+function errorMessage(value: unknown, fallback: string): string {
+  return typeof value === "object" &&
+    value !== null &&
+    "error" in value &&
+    typeof value.error === "string"
+    ? value.error
+    : fallback;
+}
+
+function uiMessagesForHistory(messages: PersistedChatMessage[]): UIMessage[] {
+  return messages.map((message): UIMessage => ({
+    id: message.id,
+    role: message.role,
+    parts: [
+      ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+      ...message.toolActivity.map((activity) => ({
+        type: "dynamic-tool" as const,
+        toolName: activity.name,
+        toolCallId: activity.callId,
+        state: "output-available" as const,
+        input: activity.input,
+        output: activity.output,
+      })),
+    ],
+  }));
+}
+
+function ToolTrace({ activity }: { activity: ToolActivity }) {
+  return (
+    <details className="tool-trace" open={activity.state === "output-error"}>
+      <summary>
+        <span className="tool-trace-label">
+          {toolLabels[activity.name] ?? activity.name}
+        </span>
+        <span className={`tool-status tool-status-${activity.state}`}>
+          {displayState(activity.state)}
+        </span>
+      </summary>
+      {activity.input !== undefined && (
+        <pre className="tool-input">{jsonForDisplay(activity.input)}</pre>
+      )}
+      {activity.error && <p className="form-error">{activity.error}</p>}
+    </details>
+  );
+}
+
+function CartPanel({
+  cart,
+  loading,
+  error,
+}: {
+  cart: CartView | null;
+  loading: boolean;
+  error: string;
+}) {
+  return (
+    <section aria-labelledby="cart-title" className="side-card scroll-panel">
+      <div className="panel-heading">
+        <h2 id="cart-title">Your cart</h2>
+        <span className="cart-count">
+          {cart?.items.reduce((count, item) => count + item.quantity, 0) ?? 0}
+        </span>
+      </div>
+      {loading && <p role="status">Loading your cart...</p>}
+      {!loading && error && <p className="form-error" role="alert">{error}</p>}
+      {!loading && !error && !cart && <p>Your cart is not available yet.</p>}
+      {!loading && !error && cart && cart.items.length === 0 && (
+        <p className="muted-copy">Your cart is empty.</p>
+      )}
+      {!loading && !error && cart && cart.items.length > 0 && (
+        <>
+          <ul className="cart-items">
+            {cart.items.map((item) => (
+              <li key={item.dishId}>
+                <span>
+                  <strong>{item.name}</strong>
+                  <small>{item.quantity} × {money.format(item.unitPrice)}</small>
+                </span>
+                <span>{money.format(item.subtotal)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="cart-total">
+            <span>Total</span>
+            <strong>{money.format(cart.total)}</strong>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function OrderPreview({
+  preview,
+  disabled,
+  secondApprovalPending,
+  onApprove,
+}: {
+  preview: OrderPreviewView;
+  disabled: boolean;
+  secondApprovalPending: boolean;
+  onApprove: () => void;
+}) {
+  const expiry = new Date(preview.expiresAt);
+  const expiryText = Number.isNaN(expiry.getTime())
+    ? preview.expiresAt
+    : expiry.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
+
+  return (
+    <section aria-labelledby="preview-title" className="order-preview">
+      <div className="preview-heading">
+        <div>
+          <p className="eyebrow">Review before ordering</p>
+          <h2 id="preview-title">Order preview</h2>
+        </div>
+        <span className="preview-expiry">Valid until {expiryText}</span>
+      </div>
+      <ul className="preview-items">
+        {preview.items.map((item) => (
+          <li key={item.dishId}>
+            <span>{item.name} <small>× {item.quantity}</small></span>
+            <span>{money.format(item.subtotal)}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="preview-total">
+        <span>Total</span>
+        <strong>{money.format(preview.total)}</strong>
+      </div>
+      <p className="preview-note">Estimated delivery: {preview.etaMinutes} minutes</p>
+      {preview.requiresHighValueConfirmation && (
+        <p className="preview-note">
+          {secondApprovalPending
+            ? "First approval recorded. Click once more to place this order."
+            : "Orders above ₹2,000 need a second click."}
+        </p>
+      )}
+      <button disabled={disabled} onClick={onApprove} type="button">
+        {disabled ? "Placing order..." : "Yes, place order"}
+      </button>
+      <p className="preview-note">
+        The server verifies your approval, cart, and confirmation before placing the order.
+      </p>
+    </section>
+  );
+}
+
+function ChatConversation({
+  chat,
+  onChatActivity,
+  onOrderPlaced,
+  onCartChange,
+  onOpenHistory,
+  onOpenAccount,
+  onRefreshChats,
+}: {
+  chat: ChatSummary;
+  onChatActivity: (chatId: string, text: string) => void;
+  onOrderPlaced: () => void;
+  onCartChange: (cart: CartView) => void;
+  onOpenHistory: () => void;
+  onOpenAccount: () => void;
+  onRefreshChats: () => Promise<void>;
+}) {
+  const transport = useMemo(() => new DefaultChatTransport({
+    api: "/api/chat",
+    prepareSendMessagesRequest: ({ messages }) => {
+      const latest = messages.at(-1);
+      const text = latest?.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n") ?? "";
+      return { body: { chatId: chat.id, text } };
+    },
+  }), [chat.id]);
+  const {
+    messages,
+    sendMessage,
+    setMessages,
+    status,
+    error,
+    clearError,
+  } = useChat({ transport });
+  const [input, setInput] = useState("");
+  const [historyLoading, setHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState("");
+  const [placingOrder, setPlacingOrder] = useState(false);
+  const [secondApprovalPending, setSecondApprovalPending] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
+  const [approvalNotice, setApprovalNotice] = useState("");
+  const [dismissedPreviewId, setDismissedPreviewId] = useState<string | null>(null);
+  const [placedOrder, setPlacedOrder] = useState<{ id: string; status: string } | null>(null);
+  const scrollRef = useRef<HTMLElement>(null);
+  const wasBusy = useRef(false);
+  const viewState = useMemo(() => getChatViewState(messages), [messages]);
+  const visiblePreview = viewState.preview &&
+    viewState.preview.confirmationId !== dismissedPreviewId &&
+    !placedOrder
+    ? viewState.preview
+    : null;
+  const isBusy = isChatBusy(status);
+
+  const reloadHistory = useCallback(async (): Promise<void> => {
+    const response = await fetch(
+      `/api/chats/${encodeURIComponent(chat.id)}/messages`,
+      { cache: "no-store" },
+    );
+    const result: unknown = await response.json();
+    if (!response.ok) {
+      throw new Error(errorMessage(result, "Could not load this conversation."));
+    }
+    const history = parseChatHistory(result);
+    if (!history || history.chat.id !== chat.id) {
+      throw new Error("The conversation response was invalid.");
+    }
+    setMessages(uiMessagesForHistory(history.messages));
+  }, [chat.id, setMessages]);
+
+  useEffect(() => {
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError("");
+    setMessages([]);
+    void (async () => {
+      try {
+        await reloadHistory();
+      } catch (loadError) {
+        if (active) {
+          setHistoryError(
+            loadError instanceof Error ? loadError.message : "Could not load this conversation.",
+          );
+        }
+      } finally {
+        if (active) setHistoryLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [chat.id, setMessages]);
+
+  useEffect(() => {
+    if (isBusy) {
+      wasBusy.current = true;
+      return;
+    }
+    if (wasBusy.current) {
+      wasBusy.current = false;
+      if (status === "ready") {
+        void reloadHistory().catch((loadError: unknown) => {
+          setHistoryError(
+            loadError instanceof Error ? loadError.message : "Could not refresh this conversation.",
+          );
+        });
+      }
+    }
+  }, [isBusy, reloadHistory, status]);
+
+  useEffect(() => {
+    if (viewState.hasCart && viewState.cart) {
+      onCartChange(viewState.cart);
+    }
+  }, [onCartChange, viewState]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTo({
+      top: element.scrollHeight,
+      behavior: status === "streaming" ? "auto" : "smooth",
+    });
+  }, [messages, status]);
+
+  function sendUserMessage(text: string) {
+    if (!text || isBusy || placingOrder || historyLoading) return;
+    setPlacedOrder(null);
+    setApprovalError("");
+    setApprovalNotice("");
+    setSecondApprovalPending(false);
+    onChatActivity(chat.id, text);
+    clearError();
+    sendMessage({ text });
+  }
+
+  async function confirmOrder(message?: string): Promise<void> {
+    if (placingOrder || isBusy || historyLoading) return;
+    setPlacingOrder(true);
+    setApprovalError("");
+    setApprovalNotice("");
+    try {
+      const response = await fetch("/api/orders/confirm", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(message === undefined
+          ? { chatId: chat.id }
+          : { chatId: chat.id, message }),
+        cache: "no-store",
+      });
+      onChatActivity(chat.id, message ?? "Yes, place order");
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const errorText = errorMessage(result, "The order could not be placed.");
+        if (
+          typeof result === "object" &&
+          result !== null &&
+          "previewCancelled" in result &&
+          result.previewCancelled === true
+        ) {
+          setDismissedPreviewId(viewState.preview?.confirmationId ?? null);
+          setSecondApprovalPending(false);
+        }
+        throw new Error(errorText);
+      }
+
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "status" in result &&
+        result.status === "preview_created"
+      ) {
+        setApprovalNotice("A fresh preview is ready. Review it before approving in a later message.");
+        if ("historySaved" in result && result.historySaved === false) {
+          setApprovalError("The preview was created, but chat history could not be saved.");
+        } else {
+          await reloadHistory();
+        }
+        return;
+      }
+
+      if (
+        typeof result === "object" &&
+        result !== null &&
+        "status" in result &&
+        result.status === "awaiting_second_approval"
+      ) {
+        setSecondApprovalPending(true);
+        setApprovalNotice("First approval recorded. Use the button once more to place this order.");
+        return;
+      }
+
+      if (
+        typeof result !== "object" ||
+        result === null ||
+        !("status" in result) ||
+        result.status !== "placed" ||
+        !("orderId" in result) ||
+        typeof result.orderId !== "string" ||
+        !("orderStatus" in result) ||
+        typeof result.orderStatus !== "string"
+      ) {
+        throw new Error("The order confirmation response was invalid.");
+      }
+      setPlacedOrder({ id: result.orderId, status: result.orderStatus });
+      setDismissedPreviewId(viewState.preview?.confirmationId ?? null);
+      setSecondApprovalPending(false);
+      onCartChange({ restaurantId: null, items: [], total: 0 });
+      if ("historySaved" in result && result.historySaved === false) {
+        setApprovalNotice("Order placed, but its result could not be saved to chat history.");
+      } else {
+        try {
+          await reloadHistory();
+        } catch {
+          setApprovalNotice("Order placed; chat history could not be refreshed.");
+        }
+      }
+      onOrderPlaced();
+      try {
+        await onRefreshChats();
+      } catch {
+        setApprovalNotice("Order placed; chat history could not be refreshed.");
+      }
+    } catch (placementError) {
+      setApprovalError(
+        placementError instanceof Error
+          ? placementError.message
+          : "The order could not be placed.",
+      );
+    } finally {
+      setPlacingOrder(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const text = input.trim();
+    if (text && !isBusy && !placingOrder && !historyLoading) {
+      setInput("");
+      if (isExplicitOrderApproval(text)) {
+        void confirmOrder(text);
+      } else {
+        sendUserMessage(text);
+      }
+    }
+  }
+
+  return (
+    <section aria-label="Genie conversation" className="chat-panel">
+      <header className="chat-header">
+        <div className="chat-heading">
+          <p className="eyebrow">Twiggy Genie</p>
+          <h1>What would you like to eat?</h1>
+          <p className="current-chat-title">{chat.title}</p>
+        </div>
+        <div className="chat-header-actions">
+          <button className="mobile-drawer-button" onClick={onOpenHistory} type="button">
+            Chats
+          </button>
+          <button className="mobile-drawer-button" onClick={onOpenAccount} type="button">
+            Cart &amp; profile
+          </button>
+          <span className="online-indicator">Food, your way</span>
+        </div>
+      </header>
+      <section aria-live="polite" className="chat-messages" ref={scrollRef}>
+        {historyLoading && <p className="loading-message" role="status">Loading conversation...</p>}
+        {!historyLoading && historyError && (
+          <div className="chat-error" role="alert">
+            <p>{historyError}</p>
+            <button className="button-secondary" onClick={() => void reloadHistory()} type="button">
+              Try again
+            </button>
+          </div>
+        )}
+        {!historyLoading && !historyError && messages.length === 0 && (
+          <div className="conversation-welcome">
+            <h2>Tell me what you’re craving.</h2>
+            <p>Ask for a dish, cuisine, price range, or delivery time.</p>
+          </div>
+        )}
+        {messages.map((message) => {
+          return (
+            <article className="chat-message" data-role={message.role} key={message.id}>
+              {message.parts.map((part, index) => {
+                if (part.type === "text") {
+                  return (
+                    <p className="chat-part" key={`${message.id}-${index}`}>
+                      {part.text}
+                    </p>
+                  );
+                }
+                const activity = getToolActivity(part, message.id, index);
+                return activity
+                  ? <ToolTrace activity={activity} key={activity.key} />
+                  : null;
+              })}
+            </article>
+          );
+        })}
+        {isBusy && (
+          <p className="loading-message" role="status">
+            <span className="loading-dots" aria-hidden="true" />
+            {status === "submitted" ? "Sending your message..." : "Genie is responding..."}
+          </p>
+        )}
+        {error && (
+          <p className="chat-error" role="alert">
+            Chat could not be completed. Please try sending your message again.
+          </p>
+        )}
+      </section>
+      <div className="chat-bottom">
+        {visiblePreview && (
+          <OrderPreview
+            disabled={isBusy || placingOrder || historyLoading}
+            onApprove={() => void confirmOrder()}
+            preview={visiblePreview}
+            secondApprovalPending={secondApprovalPending}
+          />
+        )}
+        {approvalNotice && <p className="preview-note" role="status">{approvalNotice}</p>}
+        {approvalError && <p className="form-error" role="alert">{approvalError}</p>}
+        {placedOrder && (
+          <section aria-label="Order placed" className="order-preview" role="status">
+            <p className="eyebrow">Order placed</p>
+            <p>Order ID: <strong>{placedOrder.id}</strong></p>
+            <p>Status: <strong>{placedOrder.status}</strong></p>
+          </section>
+        )}
+        <form className="chat-form" onSubmit={submit}>
+          <input
+            aria-label="Message Genie"
+            className="chat-input"
+            disabled={isBusy || placingOrder || historyLoading || Boolean(historyError)}
+            onChange={(event) => setInput(event.target.value)}
+            placeholder="Ask Genie for a meal..."
+            value={input}
+          />
+          <button
+            disabled={isBusy || placingOrder || historyLoading || Boolean(historyError) || !input.trim()}
+            type="submit"
+          >
+            Send
+          </button>
+        </form>
+      </div>
+    </section>
+  );
+}
+
+function ChatSidebar({
+  chats,
+  selectedChatId,
+  drawerOpen,
+  orders,
+  ordersLoading,
+  ordersError,
+  creatingChat,
+  onNewChat,
+  onSelectChat,
+  onRefreshOrders,
+}: {
+  chats: ChatSummary[];
+  selectedChatId: string | null;
+  drawerOpen: boolean;
+  orders: OrderListEntry[];
+  ordersLoading: boolean;
+  ordersError: string;
+  creatingChat: boolean;
+  onNewChat: () => void;
+  onSelectChat: (chat: ChatSummary) => void;
+  onRefreshOrders: () => void;
+}) {
+  return (
+    <aside
+      aria-label="Chat history and orders"
+      className={`chat-sidebar${drawerOpen ? " drawer-open" : ""}`}
+    >
+      <button className="new-chat-button" disabled={creatingChat} onClick={onNewChat} type="button">
+        {creatingChat ? "Creating..." : "+ New chat"}
+      </button>
+      <section className="sidebar-section">
+        <h2>History</h2>
+        {chats.length === 0 && <p className="muted-copy">No chats yet.</p>}
+        <nav aria-label="Past chats" className="chat-history-list">
+          {chats.map((chat) => (
+            <button
+              aria-current={chat.id === selectedChatId ? "page" : undefined}
+              className={`history-item${chat.id === selectedChatId ? " selected" : ""}`}
+              key={chat.id}
+              onClick={() => onSelectChat(chat)}
+              type="button"
+            >
+              <span>{chat.title || "New chat"}</span>
+              <small>{new Date(chat.updatedAt).toLocaleDateString()}</small>
+            </button>
+          ))}
+        </nav>
+      </section>
+      <section aria-labelledby="orders-title" className="sidebar-section my-orders">
+        <div className="sidebar-section-heading">
+          <h2 id="orders-title">My orders</h2>
+          <button
+            aria-label="Refresh order statuses"
+            className="icon-button"
+            disabled={ordersLoading}
+            onClick={onRefreshOrders}
+            type="button"
+          >
+            ↻
+          </button>
+        </div>
+        {ordersLoading && <p role="status">Loading orders...</p>}
+        {!ordersLoading && ordersError && <p className="form-error" role="alert">{ordersError}</p>}
+        {!ordersLoading && !ordersError && orders.length === 0 && (
+          <p className="muted-copy">No orders yet.</p>
+        )}
+        {!ordersLoading && !ordersError && orders.length > 0 && (
+          <ul className="order-history-list">
+            {orders.map((order) => (
+              <li key={order.id}>
+                <div>
+                  <strong>{order.status.replaceAll("_", " ")}</strong>
+                  <small>{order.id}</small>
+                  <small>{new Date(order.createdAt).toLocaleString()}</small>
+                </div>
+                <span>{money.format(order.total)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </aside>
+  );
+}
+
+export function GenieChat() {
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [selectedChat, setSelectedChat] = useState<ChatSummary | null>(null);
+  const [orders, setOrders] = useState<OrderListEntry[]>([]);
+  const [cart, setCart] = useState<CartView | null>(null);
+  const [cartLoading, setCartLoading] = useState(true);
+  const [cartError, setCartError] = useState("");
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [ordersError, setOrdersError] = useState("");
+  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [drawer, setDrawer] = useState<"history" | "account" | null>(null);
+  const [ordersReload, setOrdersReload] = useState(0);
+
+  async function createChat(): Promise<ChatSummary> {
+    const response = await fetch("/api/chats", {
+      method: "POST",
+      cache: "no-store",
+    });
+    const result: unknown = await response.json();
+    if (!response.ok) throw new Error(errorMessage(result, "Could not create a new chat."));
+    const chat = typeof result === "object" && result !== null && "chat" in result
+      ? parseChatSummary(result.chat)
+      : null;
+    if (!chat) throw new Error("The new chat response was invalid.");
+    return chat;
+  }
+
+  async function refreshChats(): Promise<void> {
+    const response = await fetch("/api/chats", { cache: "no-store" });
+    const result: unknown = await response.json();
+    if (!response.ok) throw new Error(errorMessage(result, "Could not load chat history."));
+    const loadedChats = parseChatList(result);
+    if (!loadedChats) throw new Error("The chat list response was invalid.");
+    setChats(loadedChats);
+  }
+
+  useEffect(() => {
+    let active = true;
+    setWorkspaceLoading(true);
+    setWorkspaceError("");
+    void (async () => {
+      try {
+        const response = await fetch("/api/chats", { cache: "no-store" });
+        const result: unknown = await response.json();
+        if (!response.ok) throw new Error(errorMessage(result, "Could not load chat history."));
+        let loadedChats = parseChatList(result);
+        if (!loadedChats) throw new Error("The chat list response was invalid.");
+        if (loadedChats.length === 0) {
+          const firstChat = await createChat();
+          loadedChats = [firstChat];
+        }
+        if (active) {
+          setChats(loadedChats);
+          setSelectedChat(loadedChats[0] ?? null);
+        }
+      } catch (error) {
+        if (active) {
+          setWorkspaceError(
+            error instanceof Error ? error.message : "Could not load chat history.",
+          );
+        }
+      } finally {
+        if (active) setWorkspaceLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setOrdersLoading(true);
+    setOrdersError("");
+    void (async () => {
+      try {
+        const response = await fetch("/api/orders", { cache: "no-store" });
+        const result: unknown = await response.json();
+        if (!response.ok) throw new Error(errorMessage(result, "Could not load your orders."));
+        const loadedOrders = parseOrderList(result);
+        if (!loadedOrders) throw new Error("The orders response was invalid.");
+        if (active) setOrders(loadedOrders);
+      } catch (error) {
+        if (active) {
+          setOrdersError(
+            error instanceof Error ? error.message : "Could not load your orders.",
+          );
+        }
+      } finally {
+        if (active) setOrdersLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [ordersReload]);
+
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const response = await fetch("/api/cart", { cache: "no-store" });
+        const result: unknown = await response.json();
+        if (!response.ok) throw new Error(errorMessage(result, "Could not load your cart."));
+        const loadedCart = parseCartView(result);
+        if (!loadedCart) throw new Error("The cart response was invalid.");
+        if (active) {
+          setCart(loadedCart);
+          setCartError("");
+        }
+      } catch (error) {
+        if (active) {
+          setCartError(error instanceof Error ? error.message : "Could not load your cart.");
+        }
+      } finally {
+        if (active) setCartLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function startNewChat(): Promise<void> {
+    if (creatingChat) return;
+    setCreatingChat(true);
+    setWorkspaceError("");
+    try {
+      const chat = await createChat();
+      setChats((previous) => [chat, ...previous.filter((item) => item.id !== chat.id)]);
+      setSelectedChat(chat);
+      setDrawer(null);
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : "Could not create a new chat.");
+    } finally {
+      setCreatingChat(false);
+    }
+  }
+
+  function selectChat(chat: ChatSummary): void {
+    setSelectedChat(chat);
+    setDrawer(null);
+  }
+
+  function recordChatActivity(chatId: string, text: string): void {
+    setChats((previous) => previous
+      .map((chat) => chat.id === chatId
+        ? {
+          ...chat,
+          title: chat.title === "New chat"
+            ? text.trim().replace(/\s+/g, " ").slice(0, 72) || "New chat"
+            : chat.title,
+          updatedAt: new Date().toISOString(),
+        }
+        : chat)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)));
+  }
+
+  return (
+    <main className="genie-workspace">
+      {drawer && (
+        <button
+          aria-label="Close side panel"
+          className="drawer-backdrop"
+          onClick={() => setDrawer(null)}
+          type="button"
+        />
+      )}
+      <ChatSidebar
+        chats={chats}
+        creatingChat={creatingChat}
+        drawerOpen={drawer === "history"}
+        onNewChat={() => void startNewChat()}
+        onRefreshOrders={() => setOrdersReload((value) => value + 1)}
+        onSelectChat={selectChat}
+        orders={orders}
+        ordersError={ordersError}
+        ordersLoading={ordersLoading}
+        selectedChatId={selectedChat?.id ?? null}
+      />
+      <div className="chat-center">
+        {workspaceLoading && <p className="loading-message" role="status">Loading your chats...</p>}
+        {!workspaceLoading && workspaceError && (
+          <div className="chat-error" role="alert">
+            <p>{workspaceError}</p>
+            <button className="button-secondary" onClick={() => window.location.reload()} type="button">
+              Try again
+            </button>
+          </div>
+        )}
+        {!workspaceLoading && !workspaceError && selectedChat && (
+          <ChatConversation
+            chat={selectedChat}
+            key={selectedChat.id}
+            onChatActivity={recordChatActivity}
+            onCartChange={setCart}
+            onOpenAccount={() => setDrawer("account")}
+            onOpenHistory={() => setDrawer("history")}
+            onOrderPlaced={() => setOrdersReload((value) => value + 1)}
+            onRefreshChats={refreshChats}
+          />
+        )}
+      </div>
+      <aside
+        aria-label="Order and profile"
+        className={`side-panel${drawer === "account" ? " drawer-open" : ""}`}
+      >
+        <CartPanel cart={cart} error={cartError} loading={cartLoading} />
+        <ProfilePanel />
+      </aside>
+    </main>
+  );
+}

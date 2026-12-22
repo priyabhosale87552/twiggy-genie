@@ -125,6 +125,7 @@ async function runSmokeTest(): Promise<void> {
       cityCenters: { Bengaluru: { lat: 12.9716, lng: 77.5946 } },
     });
     const orderServices = createOrderServices(new PostgresOrderStore(pool), {
+      cityCenters: { Bengaluru: { lat: 12.9716, lng: 77.5946 } },
       statusTiming: {
         acceptedAfterMs: 60_000,
         preparingAfterMs: 120_000,

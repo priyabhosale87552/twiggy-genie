@@ -45,7 +45,10 @@ function makeLine(overrides: Partial<OrderCartLine> = {}): OrderCartLine {
     restaurantCity: "Bengaluru",
     restaurantIsOpen: true,
     restaurantOpenHours: "10:00-23:00",
+    restaurantLat: 12.9716,
+    restaurantLng: 77.5946,
     dishName: "Mysore Masala Dosa",
+    prepMinutes: 20,
     vegType: "veg",
     jainFriendly: true,
     allergens: [],
@@ -214,12 +217,19 @@ class MemoryOrderStore implements OrderStore, OrderTransaction {
   async getOrder(userId: string, orderId: string): Promise<StoredOrder | null> {
     return this.lockOrder(userId, orderId);
   }
+
+  async listOrders(userId: string): Promise<StoredOrder[]> {
+    return [...this.orders.values()]
+      .filter((order) => order.userId === userId)
+      .map((order) => copyOrder(order)!);
+  }
 }
 
 function makeFixture() {
   const store = new MemoryOrderStore();
   let currentTime = new Date(startTime);
   const services = createOrderServices(store, {
+    cityCenters: { Bengaluru: { lat: 12.9716, lng: 77.5946 } },
     now: () => new Date(currentTime),
     statusTiming: shortTiming,
   });
@@ -244,6 +254,7 @@ describe("order services", () => {
     expect(result).toMatchObject({
       cartRevision: 1,
       total: 343,
+      etaMinutes: 20,
       requiresHighValueConfirmation: false,
       items: [{ dishId: "D0001", quantity: 1, unitPrice: 343 }],
     });
@@ -388,6 +399,20 @@ describe("order services", () => {
     fixture.setNow(new Date(startTime.getTime() + 4500));
     await expect(fixture.services.trackOrder("user-a", order.id))
       .resolves.toMatchObject({ status: "DELIVERED" });
+  });
+
+  it("lists only the user's orders with current simulated statuses", async () => {
+    const fixture = makeFixture();
+    const confirmationId = await preview(fixture);
+    const order = await fixture.services.placeOrder("user-a", confirmationId);
+
+    await expect(fixture.services.listOrders("user-b")).resolves.toEqual([]);
+    await expect(fixture.services.listOrders("user-a"))
+      .resolves.toMatchObject([{ id: order.id, status: "PLACED", total: 343 }]);
+
+    fixture.setNow(new Date(startTime.getTime() + 1500));
+    await expect(fixture.services.listOrders("user-a"))
+      .resolves.toMatchObject([{ id: order.id, status: "ACCEPTED" }]);
   });
 
   it("cancels PLACED and ACCEPTED orders, but rejects later states", async () => {

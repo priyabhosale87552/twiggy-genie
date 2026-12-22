@@ -127,6 +127,7 @@ function makeServices(): McpServices {
           confirmationId,
           cartRevision: 1,
           total: 120,
+          etaMinutes: 20,
           expiresAt: new Date("2026-12-21T10:10:00Z"),
           requiresHighValueConfirmation: false,
           items: cart.items,
@@ -142,6 +143,10 @@ function makeServices(): McpServices {
       trackOrder: vi.fn(async (userId) => {
         expect(userId).toBe("user-a");
         return order;
+      }),
+      listOrders: vi.fn(async (userId) => {
+        expect(userId).toBe("user-a");
+        return [order];
       }),
       cancelOrder: vi.fn(async (userId) => {
         expect(userId).toBe("user-a");

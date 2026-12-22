@@ -103,6 +103,7 @@ const previewSchema = z.object({
   confirmationId: z.string(),
   cartRevision: z.number(),
   total: z.number(),
+  etaMinutes: z.number(),
   expiresAt: z.string(),
   requiresHighValueConfirmation: z.boolean(),
   items: z.array(z.object({

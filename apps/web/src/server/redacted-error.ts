@@ -1,0 +1,35 @@
+export function redactErrorMessage(error: unknown, secrets: readonly string[] = []): string {
+  const causes: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    causes.push(`${current.name}: ${current.message}`);
+    current = current.cause;
+  }
+  if (causes.length === 0) causes.push(String(error));
+  if (current !== undefined && !(current instanceof Error)) {
+    causes.push(`cause: ${String(current)}`);
+  }
+  let message = causes.join(" <- ");
+
+  for (const secret of secrets) {
+    if (secret) {
+      message = message.split(secret).join("[REDACTED]");
+    }
+  }
+
+  return message
+    .replace(/\b[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_API_KEY]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+    .replace(/([?&](?:key|api[_-]?key|token|access[_-]?token|authorization)=)[^&\s]+/gi, "$1[REDACTED]")
+    .replace(/\b((?:api[_-]?key|authorization|access[_-]?token|password|secret|token)\s*[:=]\s*["']?)[^,\s"'&}]+/gi, "$1[REDACTED]")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1[REDACTED]@")
+    .slice(0, 2000);
+}
+
+export function logRedactedError(
+  source: string,
+  error: unknown,
+  secrets: readonly string[] = [],
+): void {
+  console.error(`[${source}] ${redactErrorMessage(error, secrets)}`);
+}

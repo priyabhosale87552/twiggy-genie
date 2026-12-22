@@ -1,7 +1,9 @@
 import {
   areAllergensSafe,
+  calculateEtaMinutes,
   isDietSafe,
   isRestaurantOpen,
+  type Coordinates,
 } from "../domain/safety.js";
 import {
   CartRestaurantMismatchError,
@@ -25,7 +27,10 @@ export interface OrderCartLine {
   restaurantCity: string;
   restaurantIsOpen: boolean;
   restaurantOpenHours: string;
+  restaurantLat: number;
+  restaurantLng: number;
   dishName: string;
+  prepMinutes: number;
   vegType: unknown;
   jainFriendly: unknown;
   allergens: unknown;
@@ -102,6 +107,7 @@ export interface OrderTransaction {
 export interface OrderStore {
   transaction<T>(work: (transaction: OrderTransaction) => Promise<T>): Promise<T>;
   loadProfile(userId: string): Promise<UserProfile | null>;
+  listOrders(userId: string): Promise<StoredOrder[]>;
   getOrder(userId: string, orderId: string): Promise<StoredOrder | null>;
 }
 
@@ -113,6 +119,7 @@ export interface OrderStatusTiming {
 }
 
 export interface OrderServiceOptions {
+  cityCenters?: Readonly<Record<string, Coordinates>>;
   enforceHours?: boolean;
   now?: () => Date;
   statusTiming?: OrderStatusTiming;
@@ -359,6 +366,22 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
 
       const nowAt = now();
       const totalPrice = verifyCart(profile, cart, nowAt);
+      const cityCenter = options.cityCenters?.[profile.city];
+      if (!cityCenter) {
+        throw new Error(`City-center coordinates are required for ${profile.city}.`);
+      }
+      const etaMinutes = Math.max(...cart.items.map((item) => {
+        const eta = calculateEtaMinutes(
+          item.prepMinutes,
+          { lat: item.restaurantLat, lng: item.restaurantLng },
+          null,
+          cityCenter,
+        );
+        if (eta === null) {
+          throw new RangeError("Cart contains invalid delivery ETA data.");
+        }
+        return eta;
+      }));
       const expiresAt = new Date(nowAt.getTime() + 10 * 60 * 1000);
       const confirmationId = await transaction.createConfirmation(
         userId,
@@ -371,6 +394,7 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
         confirmationId,
         cartRevision: cart.revision,
         total: totalPrice,
+        etaMinutes,
         expiresAt,
         requiresHighValueConfirmation: totalPrice > 2000,
         items: cart.items.map((item) => ({
@@ -442,6 +466,13 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
     return presentOrder(order, now());
   }
 
+  async function listOrders(userId: string) {
+    await requireProfile(userId);
+    const nowAt = now();
+    const orders = await store.listOrders(userId);
+    return orders.map((order) => presentOrder(order, nowAt));
+  }
+
   async function cancelOrder(userId: string, orderId: string) {
     return store.transaction(async (transaction) => {
       await requireTransactionProfile(transaction, userId);
@@ -461,5 +492,5 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
     });
   }
 
-  return { previewOrder, placeOrder, trackOrder, cancelOrder };
+  return { previewOrder, placeOrder, trackOrder, listOrders, cancelOrder };
 }

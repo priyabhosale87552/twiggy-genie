@@ -3,8 +3,21 @@ import type { ErrorRequestHandler } from "express";
 import { AuthError, type AuthService } from "./services/auth.js";
 import { createMcpRouter, type McpServices } from "./mcp.js";
 import { createAuthRouter } from "./routes/auth.js";
+import { createChatRouter } from "./routes/chats.js";
+import { createOrdersRouter } from "./routes/orders.js";
+import type { createChatServices } from "./services/chats.js";
+import type { createOrderServices } from "./services/orders.js";
 
-export function createApp(auth?: AuthService, mcpServices?: McpServices) {
+export interface RestServices {
+  chats?: ReturnType<typeof createChatServices>;
+  orders?: ReturnType<typeof createOrderServices>;
+}
+
+export function createApp(
+  auth?: AuthService,
+  mcpServices?: McpServices,
+  restServices?: RestServices,
+) {
   const app = express();
 
   app.use(express.json({ limit: "32kb" }));
@@ -13,6 +26,17 @@ export function createApp(auth?: AuthService, mcpServices?: McpServices) {
   });
   if (auth) {
     app.use(createAuthRouter(auth));
+  }
+  if (restServices?.chats || restServices?.orders) {
+    if (!auth) {
+      throw new Error("User-scoped REST services require an authentication service.");
+    }
+    if (restServices.chats) {
+      app.use(createChatRouter(auth, restServices.chats));
+    }
+    if (restServices.orders) {
+      app.use(createOrdersRouter(auth, restServices.orders));
+    }
   }
   if (mcpServices) {
     if (!auth) {
