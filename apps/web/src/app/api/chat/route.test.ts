@@ -1,0 +1,77 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  savedAssistant: vi.fn(),
+  streamedText: "Kadai Paneer (Regular) is a huge serving.",
+  recordTool: undefined as undefined | ((activity: unknown) => void),
+}));
+
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "test-token" }) }) }));
+vi.mock("../../../server/genie-model", () => ({
+  resolveGenieModelConfiguration: () => ({ ok: true, provider: "mock", modelConfigured: true, apiKeyConfigured: true }),
+  createGenieLanguageModel: () => ({}),
+}));
+vi.mock("../../../server/chat-storage", () => ({
+  loadPersistedChat: async () => ({ chat: { requestBudgetLimit: null }, messages: [] }),
+  saveUserChatMessage: async (_url: string, _token: string, _chat: string, content: string) => ({ content, requestBudgetLimit: null }),
+  saveAssistantChatMessage: async (...args: unknown[]) => { mocks.savedAssistant(...args); return {}; },
+}));
+vi.mock("../../../server/approval-ledger", () => ({
+  getApprovalLedger: () => ({ setRequestBudgetLimit() {}, beginUserMessage() {}, hasAskedClarification: () => false }),
+}));
+vi.mock("../../../server/mcp-client", () => ({
+  createAuthenticatedMcpClient: () => ({
+    client: { connect: async () => {}, close: async () => {}, listTools: async () => ({ tools: [] }), callTool: async () => ({}) },
+    transport: {},
+  }),
+}));
+vi.mock("../../../server/genie-agent", () => ({
+  createGenieTools: async (_mcp: unknown, _ledger: unknown, record: (activity: unknown) => void) => {
+    mocks.recordTool = record;
+    return {};
+  },
+  streamGenieTurn: async (input: { onTurnFinish: (value: { text: string }) => Promise<void> }) => {
+    mocks.recordTool?.({
+      callId: "c1", name: "search_restaurants", input: {},
+      output: { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
+    });
+    await input.onTurnFinish({ text: mocks.streamedText });
+    return { toUIMessageStreamResponse: () => new Response([
+      "data: {\"type\":\"text-start\",\"id\":\"t1\"}\n\n",
+      `data: ${JSON.stringify({ type: "text-delta", id: "t1", delta: mocks.streamedText })}\n\n`,
+      "data: {\"type\":\"text-end\",\"id\":\"t1\"}\n\n",
+    ].join("")) };
+  },
+}));
+vi.mock("../../../server/order-confirmation", () => ({ previewAfterCartChange: async () => null }));
+
+import { POST } from "./route.js";
+
+describe("chat route dish claim safety", () => {
+  beforeEach(() => {
+    mocks.savedAssistant.mockClear();
+    mocks.recordTool = undefined;
+    mocks.streamedText = "Kadai Paneer (Regular) is a huge serving.";
+  });
+
+  it("replaces unsupported variant claims in the real chat route response", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "show paneer" }),
+      }));
+      const body = await response.text();
+      expect(response.status).toBe(200);
+      expect(body).not.toContain("huge serving");
+      expect(mocks.savedAssistant).toHaveBeenCalledWith(
+        "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+        expect.stringContaining("Available dish options"), [expect.objectContaining({ name: "search_restaurants" })],
+      );
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("replaced unsupported dish claim"));
+    } finally {
+      warning.mockRestore();
+    }
+  });
+});

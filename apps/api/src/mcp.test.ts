@@ -75,15 +75,22 @@ function makeServices(): McpServices {
     commerce: {
       searchRestaurants: vi.fn(async (userId) => {
         expect(userId).toBe("user-a");
-        return [{
-          id: "R001",
-          name: "Dosa House",
-          city: "Bengaluru",
-          cuisine: "South Indian",
-          rating: 4.7,
-          price_band: 2,
-          eta_minutes: 20,
-        }];
+        return {
+          restaurants: [{
+            id: "R001",
+            name: "Dosa House",
+            city: "Bengaluru",
+            cuisine: "South Indian",
+            rating: 4.7,
+            price_band: 2,
+            eta_minutes: 20,
+          }],
+          matchingDishes: [],
+          suggestions: [],
+          dishSearchStatus: "not_requested",
+          hasNearMatches: false,
+          message: null,
+        };
       }),
       getMenu: vi.fn(async (userId) => {
         expect(userId).toBe("user-a");

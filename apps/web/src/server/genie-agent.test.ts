@@ -1,5 +1,6 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
+import { unsupportedDishDescription } from "./dish-claims.js";
 import { ApprovalLedger } from "./approval-ledger.js";
 import {
   createGenieTools,
@@ -18,6 +19,15 @@ const toolNames = [
   "track_order",
   "cancel_order",
 ];
+
+describe("dish claim guard", () => {
+  it("flags variant explanations absent from tool output fields", () => {
+    expect(unsupportedDishDescription("Kadai Paneer (Regular) is a larger portion."))
+      .toBe("Regular) is");
+    expect(unsupportedDishDescription("Kadai Paneer (Regular) — ₹250, 20 min ETA."))
+      .toBeNull();
+  });
+});
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },

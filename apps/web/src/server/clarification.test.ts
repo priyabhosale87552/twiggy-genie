@@ -25,7 +25,7 @@ describe("food request clarification gate", () => {
     )).toBeNull();
     expect(clarificationForFoodRequest(
       "make it two",
-      ["chicken biryani for two"],
+      [{ role: "user", content: "chicken biryani for two" }],
       false,
     )).toBeNull();
   });
@@ -34,6 +34,15 @@ describe("food request clarification gate", () => {
     expect(clarificationForFoodRequest("make it two", [], false))
       .toBe("What kind of food or dish are you in the mood for?");
   });
+
+  it.each(["regular", "D2213", "the cheaper one", "make it two"])(
+    "treats %s as an answer to an assistant offer in history",
+    (reply) => {
+      expect(clarificationForFoodRequest(reply, [
+        { role: "assistant", content: "I found four options: D2213, D2214, D2215, D2216. Which would you like?" },
+      ], true)).toBeNull();
+    },
+  );
 
   it("returns the clarification using the UI message stream protocol", async () => {
     const response = clarificationStreamResponse("What kind of food would you like?");

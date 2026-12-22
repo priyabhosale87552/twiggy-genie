@@ -20,15 +20,22 @@ function hasConcreteFoodGoal(text: string): boolean {
 
 export function clarificationForFoodRequest(
   message: string,
-  priorUserMessages: readonly string[],
+  history: readonly { role: "user" | "assistant"; content: string }[],
   alreadyAsked: boolean,
 ): string | null {
   if (hasConcreteFoodGoal(message)) {
     return null;
   }
   if (
+    (contextualFollowUpPattern.test(message) || message.trim().split(/\s+/).length <= 4) &&
+    history.at(-1)?.role === "assistant" &&
+    /\?|\b(?:options|choices|choose|pick|which)\b/i.test(history.at(-1)?.content ?? "")
+  ) {
+    return null;
+  }
+  if (
     contextualFollowUpPattern.test(message) &&
-    priorUserMessages.some(hasConcreteFoodGoal)
+    history.some((entry) => entry.role === "user" && hasConcreteFoodGoal(entry.content))
   ) {
     return null;
   }

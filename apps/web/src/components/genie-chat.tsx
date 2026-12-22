@@ -2,6 +2,7 @@
 
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
+import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfilePanel } from "@/components/profile-panel";
 import { isExplicitOrderApproval } from "@/lib/order-approval-text";
@@ -60,6 +61,55 @@ function errorMessage(value: unknown, fallback: string): string {
     typeof value.error === "string"
     ? value.error
     : fallback;
+}
+
+function safeInlineMarkdown(text: string): ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return <code key={index}>{part.slice(1, -1)}</code>;
+    }
+    return <span key={index}>{part}</span>;
+  });
+}
+
+function AssistantMarkdown({ text }: { text: string }) {
+  const blocks = text.split(/\n\s*\n/);
+  return <div className="chat-markdown">{blocks.map((block, index) => {
+    const lines = block.split("\n").filter(Boolean);
+    if (lines.length > 1 && lines.every((line) => /^\s*[-*]\s+/.test(line))) {
+      return <ul key={index}>{lines.map((line, lineIndex) =>
+        <li key={lineIndex}>{safeInlineMarkdown(line.replace(/^\s*[-*]\s+/, ""))}</li>,
+      )}</ul>;
+    }
+    if (lines.length > 1 && lines.every((line) => /^\s*\d+[.)]\s+/.test(line))) {
+      return <ol key={index}>{lines.map((line, lineIndex) =>
+        <li key={lineIndex}>{safeInlineMarkdown(line.replace(/^\s*\d+[.)]\s+/, ""))}</li>,
+      )}</ol>;
+    }
+    if (lines.length > 1 && lines.every((line) => line.trim().startsWith("|")) && lines[1]?.includes("---")) {
+      const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+      const headers = cells(lines[0]);
+      return <div className="chat-table-scroll" key={index}><table>
+        <thead><tr>{headers.map((cell, cellIndex) => <th key={cellIndex}>{safeInlineMarkdown(cell)}</th>)}</tr></thead>
+        <tbody>{lines.slice(2).map((line, rowIndex) => <tr key={rowIndex}>
+          {cells(line).map((cell, cellIndex) => <td key={cellIndex}>{safeInlineMarkdown(cell)}</td>)}
+        </tr>)}</tbody>
+      </table></div>;
+    }
+    const heading = lines.length === 1 ? lines[0].match(/^(#{1,3})\s+(.*)$/) : null;
+    if (heading) {
+      const content = safeInlineMarkdown(heading[2]);
+      if (heading[1].length === 1) return <h2 key={index}>{content}</h2>;
+      if (heading[1].length === 2) return <h3 key={index}>{content}</h3>;
+      return <h4 key={index}>{content}</h4>;
+    }
+    return <p key={index}>{lines.map((line, lineIndex) => <span key={lineIndex}>
+      {lineIndex > 0 && <br />}{safeInlineMarkdown(line)}
+    </span>)}</p>;
+  })}</div>;
 }
 
 function uiMessagesForHistory(messages: PersistedChatMessage[]): UIMessage[] {
@@ -494,9 +544,9 @@ function ChatConversation({
               {message.parts.map((part, index) => {
                 if (part.type === "text") {
                   return (
-                    <p className="chat-part" key={`${message.id}-${index}`}>
-                      {part.text}
-                    </p>
+                    message.role === "assistant"
+                      ? <AssistantMarkdown key={`${message.id}-${index}`} text={part.text} />
+                      : <p className="chat-part" key={`${message.id}-${index}`}>{part.text}</p>
                   );
                 }
                 const activity = getToolActivity(part, message.id, index);

@@ -17,7 +17,11 @@ import {
   UnauthorizedTokenError,
   type AuthService,
 } from "./services/auth.js";
-import { MAX_BUDGET_LIMIT, type createCommerceServices } from "./services/commerce.js";
+import {
+  MAX_BUDGET_LIMIT,
+  type RestaurantSearchResponse,
+  type createCommerceServices,
+} from "./services/commerce.js";
 import type { createOrderServices } from "./services/orders.js";
 import type { CartView } from "./services/commerce.js";
 
@@ -28,16 +32,6 @@ export interface McpServices {
   commerce: CommerceServices;
   orders: OrderServices;
 }
-
-const restaurantSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  city: z.string(),
-  cuisine: z.string(),
-  rating: z.number(),
-  price_band: z.number(),
-  eta_minutes: z.number(),
-}).strict();
 
 const menuDishSchema = z.object({
   id: z.string(),
@@ -106,7 +100,7 @@ const previewSchema = z.object({
   etaMinutes: z.number(),
   expiresAt: z.string(),
   requiresHighValueConfirmation: z.boolean(),
-  profileBudget: z.number().int().nonnegative().nullable(),
+  profileBudget: z.union([z.number().int().nonnegative(), z.null()]),
   exceedsProfileBudget: z.boolean(),
   items: z.array(z.object({
     dishId: z.string(),
@@ -116,6 +110,56 @@ const previewSchema = z.object({
     subtotal: z.number(),
   }).strict()),
 }).strict();
+
+const searchRestaurantsOutputSchema = fromJsonSchema<RestaurantSearchResponse>({
+  type: "object",
+  properties: {
+    restaurants: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" }, name: { type: "string" }, city: { type: "string" },
+          cuisine: { type: "string" }, rating: { type: "number" },
+          price_band: { type: "number" }, eta_minutes: { type: "number" },
+        },
+        required: ["id", "name", "city", "cuisine", "rating", "price_band", "eta_minutes"],
+        additionalProperties: false,
+      },
+    },
+    matchingDishes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          dishId: { type: "string" }, name: { type: "string" }, restaurantId: { type: "string" },
+          restaurantName: { type: "string" }, cuisine: { type: "string" }, price: { type: "number" },
+          etaMinutes: { type: "number" }, matchType: { type: "string", enum: ["exact", "near"] },
+        },
+        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "matchType"],
+        additionalProperties: false,
+      },
+    },
+    suggestions: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          dishId: { type: "string" }, name: { type: "string" }, restaurantId: { type: "string" },
+          restaurantName: { type: "string" }, cuisine: { type: "string" }, price: { type: "number" },
+          etaMinutes: { type: "number" }, editDistance: { type: "integer", minimum: 0 }, nearMatch: { type: "boolean" },
+        },
+        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "editDistance", "nearMatch"],
+        additionalProperties: false,
+      },
+    },
+    dishSearchStatus: { type: "string", enum: ["not_requested", "matched", "near_matches", "no_match"] },
+    hasNearMatches: { type: "boolean" },
+    message: { anyOf: [{ type: "string" }, { type: "null" }] },
+  },
+  required: ["restaurants", "matchingDishes", "suggestions", "dishSearchStatus", "hasNearMatches", "message"],
+  additionalProperties: false,
+});
 
 const orderSchema = z.object({
   id: z.string(),
@@ -143,7 +187,7 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
   server.registerTool(
     "search_restaurants",
     {
-      description: "Search open restaurants in the user's city. Use dishName to search safe menus for a dish; cuisine filters restaurant cuisine only.",
+      description: "Search open restaurants in the user's city. Dish searches return safe matching dishes and, when needed, ranked local dish suggestions. Cuisine filters restaurant cuisine only.",
       inputSchema: z.object({
         cuisine: z.string().trim().min(1).max(100).optional(),
         dishName: z.string().trim().min(1).max(100).optional(),
@@ -154,14 +198,10 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
         maxSpiceLevel: z.number().int().min(0).max(5).optional(),
         maxEtaMinutes: z.number().finite().nonnegative().optional(),
       }).strict(),
-      outputSchema: z.object({
-        restaurants: z.array(restaurantSchema),
-      }).strict(),
+      outputSchema: searchRestaurantsOutputSchema,
     },
     async (filters) => ({
-      structuredContent: {
-        restaurants: await services.commerce.searchRestaurants(userId, filters),
-      },
+      structuredContent: await services.commerce.searchRestaurants(userId, filters),
     }),
   );
 

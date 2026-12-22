@@ -201,25 +201,87 @@ describe("commerce services", () => {
       maxEtaMinutes: 15,
     });
 
-    expect(results).toHaveLength(1);
-    expect(results[0]).toMatchObject({
+    expect(results.restaurants).toHaveLength(1);
+    expect(results.restaurants[0]).toMatchObject({
       id: "R001",
       eta_minutes: 10,
     });
-    expect(results[0]).not.toHaveProperty("description");
+    expect(results.restaurants[0]).not.toHaveProperty("description");
   });
 
   it("searches safe local menus by requested dish name", async () => {
     const services = makeServices();
 
     await expect(services.searchRestaurants("user-a", { dishName: "dish d0001" }))
-      .resolves.toMatchObject([{ id: "R001" }]);
-    await expect(services.searchRestaurants("user-a", { dishName: "Peanut Dish" }))
-      .resolves.toEqual([]);
-    await expect(services.searchRestaurants("user-a", { dishName: "not on a menu" }))
-      .resolves.toEqual([]);
+      .resolves.toMatchObject({
+        restaurants: [{ id: "R001" }],
+        matchingDishes: [{ dishId: "D0001", matchType: "exact" }],
+        dishSearchStatus: "matched",
+      });
+    const unsafeMatch = await services.searchRestaurants("user-a", { dishName: "Peanut Dish" });
+    expect(unsafeMatch.dishSearchStatus).toBe("no_match");
+    expect(unsafeMatch.suggestions.map((dish) => dish.name)).not.toContain("Peanut Dish");
+
+    const noMatch = await services.searchRestaurants("user-a", { dishName: "not on a menu" });
+    expect(noMatch.dishSearchStatus).toBe("no_match");
+    expect(noMatch.hasNearMatches).toBe(false);
+    expect(noMatch.suggestions.length).toBeGreaterThan(0);
+    expect(noMatch.message).toContain("suggested below");
     await expect(services.searchRestaurants("user-a", { dishName: "  " }))
       .rejects.toThrow("dishName must contain 1 to 100 characters.");
+    await expect(services.searchRestaurants("user-a", { dishName: "!!!" }))
+      .rejects.toThrow("dishName must contain 1 to 100 characters.");
+  });
+
+  it.each([
+    ["kadai paneer", "Kadhai Paneer (Regular)"],
+    ["kadhai paneer", "Kadai Paneer"],
+    ["karahi paneer", "Kadai Paneer"],
+    ["paneer biriyani", "Paneer Biryani"],
+  ])("normalizes dish spelling variants: %s", async (query, dishName) => {
+    const store = makeStore();
+    store.dishes = [makeDish("D1001", "R001", { name: dishName })];
+
+    const result = await makeServices(store).searchRestaurants("user-a", {
+      dishName: query,
+    });
+
+    expect(result).toMatchObject({
+      restaurants: [{ id: "R001" }],
+      matchingDishes: [{ dishId: "D1001", name: dishName, matchType: "exact" }],
+      dishSearchStatus: "matched",
+      suggestions: [],
+    });
+  });
+
+  it("uses bounded fuzzy matching and suggests safe local dishes for a truly missing name", async () => {
+    const store = makeStore();
+    store.dishes = [
+      makeDish("D1001", "R001", { name: "Chicken Tikka" }),
+      makeDish("D1002", "R001", { name: "Paneer Biryani" }),
+    ];
+    const services = makeServices(store);
+
+    const fuzzy = await services.searchRestaurants("user-a", {
+      dishName: "chikcen tikka",
+    });
+    expect(fuzzy.dishSearchStatus).toBe("near_matches");
+    expect(fuzzy.matchingDishes).toMatchObject([
+      { dishId: "D1001", matchType: "near" },
+    ]);
+
+    const missing = await services.searchRestaurants("user-a", {
+      dishName: "Mushroom Korma",
+    });
+    expect(missing).toMatchObject({
+      restaurants: [],
+      matchingDishes: [],
+      dishSearchStatus: "no_match",
+      hasNearMatches: false,
+    });
+    expect(missing.suggestions.length).toBeGreaterThan(0);
+    expect(missing.suggestions.every((dish) => dish.restaurantId === "R001")).toBe(true);
+    expect(missing.suggestions.map((dish) => dish.name)).not.toContain("Egg Dish");
   });
 
   it("returns only safe dishes from an open restaurant and never returns descriptions", async () => {
@@ -235,7 +297,7 @@ describe("commerce services", () => {
 
     await expect(services.getMenu("user-a", "R003"))
       .rejects.toBeInstanceOf(RestaurantUnavailableError);
-    expect(await services.searchRestaurants("user-a")).not.toContainEqual(
+    expect((await services.searchRestaurants("user-a")).restaurants).not.toContainEqual(
       expect.objectContaining({ id: "R003" }),
     );
     await expect(services.getMenu("user-a", "R004"))

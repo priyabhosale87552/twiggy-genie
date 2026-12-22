@@ -6,6 +6,11 @@ import {
   type Coordinates,
   type OpenStatusOptions,
 } from "../domain/safety.js";
+import {
+  dishNameEditDistance,
+  dishNameMatchDistance,
+  normalizeDishName,
+} from "../domain/dish-name.js";
 
 export const MAX_BUDGET_LIMIT = 2_147_483_647;
 
@@ -102,6 +107,31 @@ export interface RestaurantSearchResult {
   rating: number;
   price_band: number;
   eta_minutes: number;
+}
+
+export interface DishSearchMatch {
+  dishId: string;
+  name: string;
+  restaurantId: string;
+  restaurantName: string;
+  cuisine: string;
+  price: number;
+  etaMinutes: number;
+  matchType: "exact" | "near";
+}
+
+export interface DishSearchSuggestion extends Omit<DishSearchMatch, "matchType"> {
+  editDistance: number;
+  nearMatch: boolean;
+}
+
+export interface RestaurantSearchResponse {
+  restaurants: RestaurantSearchResult[];
+  matchingDishes: DishSearchMatch[];
+  suggestions: DishSearchSuggestion[];
+  dishSearchStatus: "not_requested" | "matched" | "near_matches" | "no_match";
+  hasNearMatches: boolean;
+  message: string | null;
 }
 
 export interface MenuDish {
@@ -249,7 +279,8 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
       filters.dishName !== undefined &&
       (typeof filters.dishName !== "string" ||
         filters.dishName.trim().length === 0 ||
-        filters.dishName.length > 100)
+        filters.dishName.length > 100 ||
+        normalizeDishName(filters.dishName).length === 0)
     ) {
       throw new RangeError("dishName must contain 1 to 100 characters.");
     }
@@ -289,12 +320,12 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
   async function searchRestaurants(
     userId: string,
     filters: SearchFilters = {},
-  ): Promise<RestaurantSearchResult[]> {
+  ): Promise<RestaurantSearchResponse> {
     const profile = await loadProfile(userId);
     validateSearchFilters(filters);
 
     const requestedCuisine = filters.cuisine?.trim().toLocaleLowerCase();
-    const requestedDishName = filters.dishName?.trim().toLocaleLowerCase();
+    const requestedDishName = filters.dishName?.trim();
     const statusOptions = openStatusOptions();
     const restaurants = (await store.listRestaurants(profile.city)).filter((restaurant) =>
       restaurant.city === profile.city &&
@@ -303,7 +334,16 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
       (filters.minRating === undefined || restaurant.rating >= filters.minRating),
     );
     if (restaurants.length === 0) {
-      return [];
+      return {
+        restaurants: [],
+        matchingDishes: [],
+        suggestions: [],
+        dishSearchStatus: requestedDishName ? "no_match" : "not_requested",
+        hasNearMatches: false,
+        message: requestedDishName
+          ? "No safe dishes were found in open restaurants in the user's city."
+          : null,
+      };
     }
 
     const cityCenter = options.cityCenters[profile.city] ?? filters.deliveryLocation;
@@ -312,34 +352,42 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     }
 
     const dishes = await store.listDishes(restaurants.map((restaurant) => restaurant.id));
-    return restaurants.flatMap((restaurant) => {
-      const matchingEtas = dishes
-        .filter((dish) =>
-          dish.restaurant_id === restaurant.id &&
-          isSafeDish(profile, dish) &&
-          (!requestedDishName ||
-            dish.name.toLocaleLowerCase().includes(requestedDishName)) &&
-          (filters.veg !== true || dish.veg_type === "veg") &&
-          (filters.minPrice === undefined || dish.price >= filters.minPrice) &&
-          (filters.maxPrice === undefined || dish.price <= filters.maxPrice) &&
-          (filters.maxSpiceLevel === undefined ||
-            dish.spice_level <= filters.maxSpiceLevel),
-        )
-        .map((dish) => calculateEtaMinutes(
-          dish.prep_minutes,
-          { lat: restaurant.lat, lng: restaurant.lng },
-          filters.deliveryLocation ?? null,
-          cityCenter,
-        ))
-        .filter((eta): eta is number => eta !== null)
-        .filter((eta) =>
-          filters.maxEtaMinutes === undefined || eta <= filters.maxEtaMinutes,
-        );
-
-      if (matchingEtas.length === 0) {
+    const restaurantById = new Map(restaurants.map((restaurant) => [restaurant.id, restaurant]));
+    const candidates = dishes.flatMap((dish) => {
+      const restaurant = restaurantById.get(dish.restaurant_id);
+      if (
+        !restaurant ||
+        !isSafeDish(profile, dish) ||
+        (filters.veg === true && dish.veg_type !== "veg") ||
+        (filters.minPrice !== undefined && dish.price < filters.minPrice) ||
+        (filters.maxPrice !== undefined && dish.price > filters.maxPrice) ||
+        (filters.maxSpiceLevel !== undefined && dish.spice_level > filters.maxSpiceLevel)
+      ) {
         return [];
       }
 
+      const etaMinutes = calculateEtaMinutes(
+        dish.prep_minutes,
+        { lat: restaurant.lat, lng: restaurant.lng },
+        filters.deliveryLocation ?? null,
+        cityCenter,
+      );
+      if (
+        etaMinutes === null ||
+        (filters.maxEtaMinutes !== undefined && etaMinutes > filters.maxEtaMinutes)
+      ) {
+        return [];
+      }
+      return [{ dish, restaurant, etaMinutes }];
+    });
+
+    const toRestaurantResults = (
+      selected: Array<(typeof candidates)[number]>,
+    ): RestaurantSearchResult[] => restaurants.flatMap((restaurant) => {
+      const restaurantCandidates = selected.filter(
+        (candidate) => candidate.restaurant.id === restaurant.id,
+      );
+      if (restaurantCandidates.length === 0) return [];
       return [{
         id: restaurant.id,
         name: restaurant.name,
@@ -347,9 +395,87 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         cuisine: restaurant.cuisine,
         rating: restaurant.rating,
         price_band: restaurant.price_band,
-        eta_minutes: Math.min(...matchingEtas),
+        eta_minutes: Math.min(...restaurantCandidates.map(({ etaMinutes }) => etaMinutes)),
       }];
     });
+
+    if (!requestedDishName) {
+      return {
+        restaurants: toRestaurantResults(candidates),
+        matchingDishes: [],
+        suggestions: [],
+        dishSearchStatus: "not_requested",
+        hasNearMatches: false,
+        message: null,
+      };
+    }
+
+    const exactMatches = candidates.filter(
+      ({ dish }) => dishNameMatchDistance(requestedDishName, dish.name) === 0,
+    );
+    if (exactMatches.length > 0) {
+      return {
+        restaurants: toRestaurantResults(exactMatches),
+        matchingDishes: exactMatches.map(({ dish, restaurant, etaMinutes }) => ({
+          dishId: dish.id,
+          name: dish.name,
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+          cuisine: restaurant.cuisine,
+          price: dish.price,
+          etaMinutes,
+          matchType: "exact",
+        })),
+        suggestions: [],
+        dishSearchStatus: "matched",
+        hasNearMatches: false,
+        message: null,
+      };
+    }
+
+    const nearMatches = candidates.filter(
+      ({ dish }) => dishNameMatchDistance(requestedDishName, dish.name) !== null,
+    );
+    const suggestions = candidates
+      .map(({ dish, restaurant, etaMinutes }) => ({
+        dishId: dish.id,
+        name: dish.name,
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        cuisine: restaurant.cuisine,
+        price: dish.price,
+        etaMinutes,
+        editDistance: dishNameEditDistance(requestedDishName, dish.name),
+        nearMatch: dishNameMatchDistance(requestedDishName, dish.name) !== null,
+      }))
+      .sort((left, right) =>
+        left.editDistance - right.editDistance ||
+        left.etaMinutes - right.etaMinutes ||
+        left.dishId.localeCompare(right.dishId)
+      )
+      .slice(0, 5);
+
+    return {
+      restaurants: toRestaurantResults(nearMatches),
+      matchingDishes: nearMatches.map(({ dish, restaurant, etaMinutes }) => ({
+        dishId: dish.id,
+        name: dish.name,
+        restaurantId: restaurant.id,
+        restaurantName: restaurant.name,
+        cuisine: restaurant.cuisine,
+        price: dish.price,
+        etaMinutes,
+        matchType: "near",
+      })),
+      suggestions,
+      dishSearchStatus: nearMatches.length > 0 ? "near_matches" : "no_match",
+      hasNearMatches: nearMatches.length > 0,
+      message: nearMatches.length > 0
+        ? "No exact dish-name match; close safe matches are listed above."
+        : suggestions.length > 0
+          ? "No close dish-name match; safe local alternatives are suggested below."
+          : "No safe dishes were found in open restaurants in the user's city.",
+    };
   }
 
   async function getMenu(userId: string, restaurantId: string): Promise<MenuResult> {

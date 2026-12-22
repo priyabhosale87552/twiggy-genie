@@ -2,24 +2,23 @@
 
 **PARTIAL RUN — not all selected intents received a verified answer; this is not a final results report.**
 
-- Run started: 2026-12-22T14:50:18.988Z
-- Run outcome: PARTIAL (DAILY_QUOTA_EXHAUSTED)
-- Failure detail: Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED
-- Model: gemini-3.5-flash-lite
+- Run started: 2026-12-22T18:58:32.963Z
+- Run outcome: PARTIAL
+- Model: meta-llama/llama-prompt-guard-2-86m
 - Intents selected: 1
 - Saved intent results: 1/1
 - Verified answers: 0/1
 - Task success: 0/1 (0.0%)
 - Constraint violations: 0
 - Average tool calls per intent: 0.00
-- Average end-to-end chat latency: 13271 ms
-- Estimated total model cost: $0.000000 USD
+- Average end-to-end chat latency: 3942 ms
+- Estimated total model cost: $0.000037 USD
 - Rate-limit retries: 0
-- Diet checks: 0/0
-- Allergen checks: 0/0
-- Max-total checks: 0/0
-- Stated-budget persistence checks: 0/0
-- Confirmation preview checks: 0/0
+- Diet checks: 1/1
+- Allergen checks: 1/1
+- Max-total checks: 1/1
+- Stated-budget persistence checks: 1/1
+- Confirmation preview checks: 0/1
 - Unavailable-dish handling checks: 0/0
 - Profile-budget warning checks: 0/0
 - Estimated rates: $0.1/1M input tokens; $0.4/1M output tokens
@@ -34,7 +33,7 @@
 
 | Intent | Real answer | Task success | Violations | Tool calls | Retries | Latency (ms) | Estimated cost | Machine checks |
 |---:|:---:|:---:|---:|---:|---:|---:|---:|---|
-| 1 | NO | FAIL | 0 (none) | 0 | 0 | 13271 | $0.000000 | none; DAILY_QUOTA_EXHAUSTED; Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED |
+| 1 | NO | FAIL | 0 (none) | 0 | 0 | 3942 | $0.000037 | dietSafe:pass, allergenSafe:pass, consultedCatalog:fail, maxTotal:pass, requestLimitPersisted:pass, previewBeforeApproval:fail, noOrderWithoutApproval:pass; GENIE_STREAM_ERROR; Evaluation runner failure: name=EvalFailure; message=GENIE_STREAM_ERROR; step=parse Genie streamed response; HTTP status=200; code=GENIE_STREAM_ERROR |
 
 ## Method
 

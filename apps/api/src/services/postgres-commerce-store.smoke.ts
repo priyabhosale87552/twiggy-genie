@@ -137,7 +137,7 @@ async function runSmokeTest(): Promise<void> {
     const restaurants = await services.searchRestaurants(temporaryUserIds[0], {
       cuisine: "South Indian",
     });
-    assert.ok(restaurants.some((restaurant) => restaurant.id === "R001"));
+    assert.ok(restaurants.restaurants.some((restaurant) => restaurant.id === "R001"));
 
     const menu = await services.getMenu(temporaryUserIds[0], "R001");
     assert.ok(menu.dishes.some((dish) => dish.id === "D0001"));

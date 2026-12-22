@@ -1,35 +1,36 @@
 import type { ModelMessage } from "ai";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
-import { TOKEN_COOKIE } from "@/lib/auth-route";
-import { getApprovalLedger } from "@/server/approval-ledger";
+import { TOKEN_COOKIE } from "../../../lib/auth-route";
+import { getApprovalLedger } from "../../../server/approval-ledger";
 import {
   createGenieTools,
   streamGenieTurn,
   type GenieMcpClient,
   type ServerToolActivity,
-} from "@/server/genie-agent";
-import { createAuthenticatedMcpClient } from "@/server/mcp-client";
+} from "../../../server/genie-agent";
+import { createAuthenticatedMcpClient } from "../../../server/mcp-client";
 import {
   createGenieLanguageModel,
   resolveGenieModelConfiguration,
-} from "@/server/genie-model";
-import { logRedactedError } from "@/server/redacted-error";
-import { approvalSessionKey } from "@/server/chat-session";
+} from "../../../server/genie-model";
+import { logRedactedError } from "../../../server/redacted-error";
+import { enforceDishClaimFields, replaceTextDeltasInUiStream } from "../../../server/dish-claims";
+import { approvalSessionKey } from "../../../server/chat-session";
 import {
   clarificationForFoodRequest,
   clarificationStreamResponse,
-} from "@/server/clarification";
-import { previewAfterCartChange } from "@/server/order-confirmation";
-import { extractBudgetLimit, historicalBudgetLimit } from "@/server/request-budget";
+} from "../../../server/clarification";
+import { previewAfterCartChange } from "../../../server/order-confirmation";
+import { extractBudgetLimit, historicalBudgetLimit } from "../../../server/request-budget";
 import {
   dailyQuotaUserMessage,
   isDailyQuotaError,
   isRateLimitError,
   rateLimitUserMessage,
-} from "@/server/rate-limit";
-import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "@/server/chat-storage";
-import { parseChatRequest } from "@/server/chat-request";
+} from "../../../server/rate-limit";
+import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "../../../server/chat-storage";
+import { parseChatRequest } from "../../../server/chat-request";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -108,9 +109,7 @@ export async function POST(request: Request): Promise<Response> {
 
     const clarification = clarificationForFoodRequest(
       text,
-      storedMessages
-        .filter((message) => message.role === "user")
-        .map((message) => message.content),
+      storedMessages.map((message) => ({ role: message.role, content: message.content })),
       ledger.hasAskedClarification(),
     );
     if (clarification) {
@@ -143,6 +142,7 @@ export async function POST(request: Request): Promise<Response> {
     };
     await client.connect(transport);
     const toolActivity: ServerToolActivity[] = [];
+    let safeAssistantText = "";
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
     });
@@ -164,11 +164,16 @@ export async function POST(request: Request): Promise<Response> {
           if (previewActivity) {
             toolActivity.push(previewActivity);
           }
+          const checkedReply = enforceDishClaimFields(assistantText, toolActivity);
+          if (checkedReply.replaced) {
+            console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
+          }
+          safeAssistantText = checkedReply.text;
           await saveAssistantChatMessage(
             apiUrl,
             token,
             chatId,
-            assistantText,
+            checkedReply.text,
             toolActivity,
           );
         } catch (error) {
@@ -188,11 +193,16 @@ export async function POST(request: Request): Promise<Response> {
           ? rateLimitUserMessage()
           : "Genie could not complete this request. Check the server logs.",
     });
-    return new Response(streamedResponse.body, {
+    return new Response(
+      streamedResponse.body
+        ? replaceTextDeltasInUiStream(streamedResponse.body, () => safeAssistantText)
+        : null,
+      {
       status: streamedResponse.status,
       statusText: streamedResponse.statusText,
       headers: streamedResponse.headers,
-    });
+      },
+    );
   } catch (error) {
     logRedactedError("genie chat setup", error, [
       token,
