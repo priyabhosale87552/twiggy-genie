@@ -143,9 +143,10 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
   server.registerTool(
     "search_restaurants",
     {
-      description: "Search open restaurants in the user's city using cuisine, diet-safe menu, price, rating, spice, and ETA filters.",
+      description: "Search open restaurants in the user's city. Use dishName to search safe menus for a dish; cuisine filters restaurant cuisine only.",
       inputSchema: z.object({
         cuisine: z.string().trim().min(1).max(100).optional(),
+        dishName: z.string().trim().min(1).max(100).optional(),
         veg: z.boolean().optional(),
         minPrice: z.number().finite().nonnegative().optional(),
         maxPrice: z.number().finite().nonnegative().optional(),

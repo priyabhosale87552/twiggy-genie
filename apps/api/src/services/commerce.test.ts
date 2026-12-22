@@ -209,6 +209,19 @@ describe("commerce services", () => {
     expect(results[0]).not.toHaveProperty("description");
   });
 
+  it("searches safe local menus by requested dish name", async () => {
+    const services = makeServices();
+
+    await expect(services.searchRestaurants("user-a", { dishName: "dish d0001" }))
+      .resolves.toMatchObject([{ id: "R001" }]);
+    await expect(services.searchRestaurants("user-a", { dishName: "Peanut Dish" }))
+      .resolves.toEqual([]);
+    await expect(services.searchRestaurants("user-a", { dishName: "not on a menu" }))
+      .resolves.toEqual([]);
+    await expect(services.searchRestaurants("user-a", { dishName: "  " }))
+      .rejects.toThrow("dishName must contain 1 to 100 characters.");
+  });
+
   it("returns only safe dishes from an open restaurant and never returns descriptions", async () => {
     const result = await makeServices().getMenu("user-a", "R001");
 

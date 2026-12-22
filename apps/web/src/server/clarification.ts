@@ -1,0 +1,50 @@
+import { randomUUID } from "node:crypto";
+import {
+  createUIMessageStream,
+  createUIMessageStreamResponse,
+} from "ai";
+
+const foodGoalPattern = /\b(?:biryani|paneer|chicken|mutton|prawn|shrimp|fish|seafood|egg|dosa|idli|vada|rice|noodles|pasta|pizza|burger|sandwich|wrap|curry|tikka|kebab|soup|salad|dessert|cake|ice cream|breakfast|lunch|dinner|snack|drink|food|meal|indian|chinese|italian|mexican|thai|north indian|south indian|jain)\b/i;
+const actionPattern = /\b(?:order|find|get|recommend|suggest|show|serve|want|need|looking for)\b/i;
+const meaningfulPreferencePattern = /\b(?:spicy|mild|light|healthy|vegetarian|vegan|jain|eggetarian|nonveg|non-veg|under|below|less than|at most|budget|arrive|minutes|allergic|allergy|without|no peanuts?|no dairy|gluten[- ]free)\b/i;
+const contextualFollowUpPattern = /\b(?:make it|set it|change it|add|remove|another|same|double|triple|one more|two|three|four|five)\b/i;
+const namedRestaurantPattern =
+  /\b(?:from|at)\s+((?:[A-Z0-9][\p{L}\p{N}'’&-]*)(?:\s+[A-Z0-9][\p{L}\p{N}'’&-]*){0,4})\b/u;
+
+function hasConcreteFoodGoal(text: string): boolean {
+  if (foodGoalPattern.test(text) || namedRestaurantPattern.test(text)) {
+    return true;
+  }
+  return actionPattern.test(text) && meaningfulPreferencePattern.test(text);
+}
+
+export function clarificationForFoodRequest(
+  message: string,
+  priorUserMessages: readonly string[],
+  alreadyAsked: boolean,
+): string | null {
+  if (hasConcreteFoodGoal(message)) {
+    return null;
+  }
+  if (
+    contextualFollowUpPattern.test(message) &&
+    priorUserMessages.some(hasConcreteFoodGoal)
+  ) {
+    return null;
+  }
+  return alreadyAsked
+    ? "Please name a dish, cuisine, restaurant, or specific food goal before I search."
+    : "What kind of food or dish are you in the mood for?";
+}
+
+export function clarificationStreamResponse(text: string): Response {
+  const stream = createUIMessageStream({
+    execute({ writer }) {
+      const id = randomUUID();
+      writer.write({ type: "text-start", id });
+      writer.write({ type: "text-delta", id, delta: text });
+      writer.write({ type: "text-end", id });
+    },
+  });
+  return createUIMessageStreamResponse({ stream });
+}

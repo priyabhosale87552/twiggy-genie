@@ -32,10 +32,17 @@ CREATE TABLE IF NOT EXISTS chats (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title text NOT NULL DEFAULT 'New chat',
+  request_budget_limit integer CHECK (
+    request_budget_limit IS NULL OR request_budget_limit >= 0
+  ),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (id, user_id)
 );
+
+ALTER TABLE chats
+  ADD COLUMN IF NOT EXISTS request_budget_limit integer
+    CHECK (request_budget_limit IS NULL OR request_budget_limit >= 0);
 
 CREATE INDEX IF NOT EXISTS chats_user_updated_idx
   ON chats(user_id, updated_at DESC);

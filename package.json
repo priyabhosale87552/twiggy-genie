@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "npm run dev --workspace @twiggy/api",
     "dev:web": "npm run dev --workspace @twiggy/web",
+    "eval": "npm run eval --workspace @twiggy/evals --",
     "test": "npm run test --workspaces --if-present",
     "db:seed": "npm run db:seed --workspace @twiggy/api"
   },

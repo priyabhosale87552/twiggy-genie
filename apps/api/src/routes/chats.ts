@@ -9,12 +9,14 @@ import {
   UnauthorizedTokenError,
   type AuthService,
 } from "../services/auth.js";
+import { MAX_BUDGET_LIMIT } from "../services/commerce.js";
 
 type ChatServices = ReturnType<typeof createChatServices>;
 
 const uuidSchema = z.string().uuid();
 const userMessageSchema = z.object({
   content: z.string().trim().min(1).max(10_000),
+  requestBudgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
 }).strict();
 const assistantMessageSchema = z.object({
   content: z.string().max(20_000),
@@ -90,12 +92,13 @@ export function createChatRouter(auth: AuthService, chats: ChatServices): Router
       return;
     }
     try {
-      const message = await chats.appendUserMessage(
+      const result = await chats.appendUserMessage(
         authenticatedUserId(response),
         chatId.data,
         input.data.content,
+        input.data.requestBudgetLimit,
       );
-      response.status(201).json({ message });
+      response.status(201).json(result);
     } catch (error) {
       next(error);
     }

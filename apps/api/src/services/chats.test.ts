@@ -31,6 +31,7 @@ class MemoryChatStore implements ChatStore {
       title: "New chat",
       createdAt,
       updatedAt: createdAt,
+      requestBudgetLimit: null,
     };
     this.chats.set(chat.id, chat);
     const { userId: _userId, ...summary } = chat;
@@ -58,6 +59,7 @@ class MemoryChatStore implements ChatStore {
     content: string,
     toolActivity: StoredToolActivity[],
     createdAt: Date,
+    requestBudgetLimit?: number,
   ): Promise<StoredChatMessage | null> {
     const chat = this.chats.get(chatId);
     if (!chat || chat.userId !== userId) return null;
@@ -71,6 +73,11 @@ class MemoryChatStore implements ChatStore {
     };
     this.messages.push(message);
     chat.updatedAt = createdAt;
+    if (requestBudgetLimit !== undefined) {
+      chat.requestBudgetLimit = chat.requestBudgetLimit === null
+        ? requestBudgetLimit
+        : Math.min(chat.requestBudgetLimit, requestBudgetLimit);
+    }
     if (role === "user" && chat.title === "New chat") {
       chat.title = content.slice(0, 72);
     }
@@ -84,11 +91,12 @@ describe("chat services", () => {
       now: () => new Date("2026-12-22T00:00:00Z"),
     });
     const chat = await service.createChat("user-a");
-    const userMessage = await service.appendUserMessage(
+    const savedUserMessage = await service.appendUserMessage(
       "user-a",
       chat.id,
       "Find a vegetarian dinner.",
     );
+    const userMessage = savedUserMessage.message;
     const toolActivity = [{
       callId: "tool-1",
       name: "search_restaurants",
@@ -114,6 +122,28 @@ describe("chat services", () => {
     await expect(service.listChats("user-b")).resolves.toEqual([]);
     await expect(service.getMessages("user-b", chat.id))
       .rejects.toBeInstanceOf(ChatNotFoundError);
+  });
+
+  it("persists the strictest stated budget per chat", async () => {
+    const service = createChatServices(new MemoryChatStore());
+    const chat = await service.createChat("user-a");
+
+    await expect(service.appendUserMessage("user-a", chat.id, "under 300", 300))
+      .resolves.toMatchObject({ requestBudgetLimit: 300 });
+    await expect(service.appendUserMessage("user-a", chat.id, "under 150", 150))
+      .resolves.toMatchObject({ requestBudgetLimit: 150 });
+    await expect(service.appendUserMessage("user-a", chat.id, "under 500", 500))
+      .resolves.toMatchObject({ requestBudgetLimit: 150 });
+    await expect(service.getMessages("user-a", chat.id))
+      .resolves.toMatchObject({ chat: { requestBudgetLimit: 150 } });
+  });
+
+  it("rejects unsupported stated budgets", async () => {
+    const service = createChatServices(new MemoryChatStore());
+    const chat = await service.createChat("user-a");
+
+    await expect(service.appendUserMessage("user-a", chat.id, "too much", 2_147_483_648))
+      .rejects.toThrow("Request budget must be a supported non-negative integer.");
   });
 
   it("rejects empty user messages and assistant messages without content", async () => {
@@ -159,6 +189,20 @@ describe("chat services", () => {
       .expect(201);
     const chatId = created.body.chat.id as string;
 
+    const saved = await request(app)
+      .post(`/api/chats/${chatId}/messages`)
+      .set("Authorization", "Bearer user-a")
+      .send({ content: "under 150", requestBudgetLimit: 150 })
+      .expect(201);
+    expect(saved.body.requestBudgetLimit).toBe(150);
+    expect(saved.body.message.content).toBe("under 150");
+    const stricterLimit = await request(app)
+      .post(`/api/chats/${chatId}/messages`)
+      .set("Authorization", "Bearer user-a")
+      .send({ content: "under 500", requestBudgetLimit: 500 })
+      .expect(201);
+    expect(stricterLimit.body.requestBudgetLimit).toBe(150);
+
     await request(app)
       .get("/api/chats")
       .set("Authorization", "Bearer user-b")
@@ -166,6 +210,11 @@ describe("chat services", () => {
     await request(app)
       .get(`/api/chats/${chatId}/messages`)
       .set("Authorization", "Bearer user-b")
+      .expect(404);
+    await request(app)
+      .post(`/api/chats/${chatId}/messages`)
+      .set("Authorization", "Bearer user-b")
+      .send({ content: "under 10", requestBudgetLimit: 10 })
       .expect(404);
     await request(app)
       .get("/api/chats")

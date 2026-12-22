@@ -32,3 +32,13 @@ export function extractBudgetLimit(text: string): number | undefined {
   }
   return limits.length > 0 ? Math.min(...limits) : undefined;
 }
+
+export function historicalBudgetLimit(
+  messages: readonly { role: string; content: string }[],
+): number | undefined {
+  const limits = messages
+    .filter((message) => message.role === "user")
+    .map((message) => extractBudgetLimit(message.content))
+    .filter((limit): limit is number => limit !== undefined);
+  return limits.length > 0 ? Math.min(...limits) : undefined;
+}

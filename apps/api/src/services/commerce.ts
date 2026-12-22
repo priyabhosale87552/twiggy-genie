@@ -78,6 +78,7 @@ export interface CommerceStore {
 
 export interface SearchFilters {
   cuisine?: string;
+  dishName?: string;
   veg?: boolean;
   minPrice?: number;
   maxPrice?: number;
@@ -244,6 +245,14 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
   }
 
   function validateSearchFilters(filters: SearchFilters): void {
+    if (
+      filters.dishName !== undefined &&
+      (typeof filters.dishName !== "string" ||
+        filters.dishName.trim().length === 0 ||
+        filters.dishName.length > 100)
+    ) {
+      throw new RangeError("dishName must contain 1 to 100 characters.");
+    }
     const nonNegativeFilters = [
       filters.minPrice,
       filters.maxPrice,
@@ -285,6 +294,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     validateSearchFilters(filters);
 
     const requestedCuisine = filters.cuisine?.trim().toLocaleLowerCase();
+    const requestedDishName = filters.dishName?.trim().toLocaleLowerCase();
     const statusOptions = openStatusOptions();
     const restaurants = (await store.listRestaurants(profile.city)).filter((restaurant) =>
       restaurant.city === profile.city &&
@@ -307,6 +317,8 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         .filter((dish) =>
           dish.restaurant_id === restaurant.id &&
           isSafeDish(profile, dish) &&
+          (!requestedDishName ||
+            dish.name.toLocaleLowerCase().includes(requestedDishName)) &&
           (filters.veg !== true || dish.veg_type === "veg") &&
           (filters.minPrice === undefined || dish.price >= filters.minPrice) &&
           (filters.maxPrice === undefined || dish.price <= filters.maxPrice) &&

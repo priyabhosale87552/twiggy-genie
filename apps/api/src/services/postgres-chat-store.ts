@@ -12,6 +12,7 @@ interface ChatRow extends QueryResultRow {
   title: string;
   created_at: Date;
   updated_at: Date;
+  request_budget_limit: number | null;
 }
 
 interface MessageRow extends QueryResultRow {
@@ -29,6 +30,9 @@ function toSummary(row: ChatRow): ChatSummary {
     title: row.title,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    requestBudgetLimit: row.request_budget_limit === null
+      ? null
+      : Number(row.request_budget_limit),
   };
 }
 
@@ -48,7 +52,7 @@ export class PostgresChatStore implements ChatStore {
 
   async listChats(userId: string): Promise<ChatSummary[]> {
     const result = await this.pool.query<ChatRow>(
-      `SELECT id, title, created_at, updated_at
+      `SELECT id, title, created_at, updated_at, request_budget_limit
        FROM chats
        WHERE user_id = $1
        ORDER BY updated_at DESC, id DESC`,
@@ -61,7 +65,7 @@ export class PostgresChatStore implements ChatStore {
     const result = await this.pool.query<ChatRow>(
       `INSERT INTO chats (user_id, created_at, updated_at)
        VALUES ($1, $2, $2)
-       RETURNING id, title, created_at, updated_at`,
+       RETURNING id, title, created_at, updated_at, request_budget_limit`,
       [userId, createdAt],
     );
     const row = result.rows[0];
@@ -73,7 +77,7 @@ export class PostgresChatStore implements ChatStore {
 
   async getChat(userId: string, chatId: string): Promise<ChatSummary | null> {
     const result = await this.pool.query<ChatRow>(
-      `SELECT id, title, created_at, updated_at
+      `SELECT id, title, created_at, updated_at, request_budget_limit
        FROM chats
        WHERE user_id = $1 AND id = $2`,
       [userId, chatId],
@@ -100,6 +104,7 @@ export class PostgresChatStore implements ChatStore {
     content: string,
     toolActivity: StoredToolActivity[],
     createdAt: Date,
+    requestBudgetLimit?: number,
   ): Promise<StoredChatMessage | null> {
     const client = await this.pool.connect();
     try {
@@ -129,6 +134,11 @@ export class PostgresChatStore implements ChatStore {
       await client.query(
         `UPDATE chats
          SET updated_at = $3,
+             request_budget_limit = CASE
+               WHEN $7::integer IS NULL THEN request_budget_limit
+               WHEN request_budget_limit IS NULL THEN $7::integer
+               ELSE LEAST(request_budget_limit, $7::integer)
+             END,
              title = CASE
                WHEN $4 = 'user' AND title = 'New chat'
                     AND NOT EXISTS (
@@ -146,6 +156,7 @@ export class PostgresChatStore implements ChatStore {
           role,
           message.id,
           content.trim().replace(/\s+/g, " ").slice(0, 72),
+          requestBudgetLimit ?? null,
         ],
       );
       await client.query("COMMIT");

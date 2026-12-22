@@ -13,7 +13,7 @@ import {
   createPendingOrderPreview,
 } from "@/server/order-confirmation";
 import { logRedactedError } from "@/server/redacted-error";
-import { extractBudgetLimit } from "@/server/request-budget";
+import { extractBudgetLimit, historicalBudgetLimit } from "@/server/request-budget";
 import {
   loadPersistedChat,
   saveAssistantChatMessage,
@@ -62,22 +62,29 @@ export async function POST(request: Request): Promise<Response> {
 
   const isButtonApproval = parsed.data.message === undefined;
   const message = parsed.data.message ?? "Yes, place order";
+  let requestBudgetLimit: number | null = null;
   try {
-    await saveUserChatMessage(apiUrl, token, parsed.data.chatId, message);
+    const budgetLimits = [
+      storedChat.chat.requestBudgetLimit,
+      historicalBudgetLimit(storedChat.messages),
+      extractBudgetLimit(message),
+    ].filter((limit): limit is number => limit !== null && limit !== undefined);
+    const statedBudget = budgetLimits.length > 0 ? Math.min(...budgetLimits) : undefined;
+    const savedMessage = await saveUserChatMessage(
+      apiUrl,
+      token,
+      parsed.data.chatId,
+      message,
+      statedBudget,
+    );
+    requestBudgetLimit = savedMessage.requestBudgetLimit;
   } catch (error) {
     logRedactedError("persist order approval message", error, [token, apiUrl]);
     return NextResponse.json({ error: "Could not save your approval message." }, { status: 502 });
   }
   const ledger = getApprovalLedger(approvalSessionKey(token, parsed.data.chatId));
-  if (ledger.getRequestBudgetLimit() === null && storedChat) {
-    for (const message of [...storedChat].reverse()) {
-      if (message.role !== "user") continue;
-      const requestBudget = extractBudgetLimit(message.content);
-      if (requestBudget !== undefined) {
-        ledger.setRequestBudgetLimit(requestBudget);
-        break;
-      }
-    }
+  if (requestBudgetLimit !== null) {
+    ledger.setRequestBudgetLimit(requestBudgetLimit);
   }
   const { client, transport } = createAuthenticatedMcpClient(token);
   try {

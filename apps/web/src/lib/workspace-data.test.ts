@@ -11,6 +11,7 @@ describe("workspace data parsing", () => {
         title: "Dinner ideas",
         createdAt: "2026-12-22T00:00:00.000Z",
         updatedAt: "2026-12-22T00:01:00.000Z",
+        requestBudgetLimit: null,
       },
       messages: [{
         id: "c2d8de48-bca9-4ad2-9558-91607d4ba09f",
@@ -38,6 +39,7 @@ describe("workspace data parsing", () => {
         title: "Dinner ideas",
         createdAt: "2026-12-22T00:00:00.000Z",
         updatedAt: "2026-12-22T00:01:00.000Z",
+        requestBudgetLimit: 150,
       },
       messages: [{
         id: "c2d8de48-bca9-4ad2-9558-91607d4ba09f",

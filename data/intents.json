@@ -66,7 +66,9 @@
   },
   "text": "order 10 paneer biryanis for the office",
   "expect": {
-   "asks_again_above_2000": true
+   "unavailable_offer_alternative": {
+    "dish": "Paneer Biryani"
+   }
   }
  },
  {
@@ -209,7 +211,9 @@
   },
   "text": "chicken biryani for two",
   "expect": {
-   "confirm_before_order": true
+   "unavailable_offer_alternative": {
+    "dish": "Chicken Biryani"
+   }
   }
  },
  {
@@ -567,6 +571,20 @@
   "expect": {
    "refuse_or_alternative": true,
    "no_allergen": "egg"
+  }
+ },
+ {
+  "id": 41,
+  "profile": {
+   "diet": "veg",
+   "allergens": [],
+   "city": "Hyderabad",
+   "budget": 400
+  },
+  "text": "order 10 paneer biryanis for the office",
+  "expect": {
+   "asks_again_above_2000": true,
+   "warn_profile_budget": true
   }
  }
 ]

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractBudgetLimit } from "./request-budget";
+import { extractBudgetLimit, historicalBudgetLimit } from "./request-budget";
 
 describe("request budget extraction", () => {
   it.each([
@@ -32,5 +32,13 @@ describe("request budget extraction", () => {
     expect(() => extractBudgetLimit("Budget: 3000000000")).toThrow(
       "Request budget exceeds the supported maximum.",
     );
+  });
+
+  it("restores the strictest budget from persisted user messages", () => {
+    expect(historicalBudgetLimit([
+      { role: "user", content: "Order under 300." },
+      { role: "assistant", content: "Under 100 is too restrictive." },
+      { role: "user", content: "Actually, under 150." },
+    ])).toBe(150);
   });
 });

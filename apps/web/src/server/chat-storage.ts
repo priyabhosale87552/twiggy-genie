@@ -15,21 +15,31 @@ const storedMessageSchema = z.object({
   createdAt: z.string(),
 }).strict();
 
+const historyChatSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  requestBudgetLimit: z.number().int().nonnegative().nullable(),
+}).passthrough();
 const historySchema = z.object({
-  chat: z.object({
-    id: z.string().uuid(),
-    title: z.string(),
-    createdAt: z.string(),
-    updatedAt: z.string(),
-  }).passthrough(),
+  chat: historyChatSchema,
   messages: z.array(storedMessageSchema),
 }).strict();
 
-const appendedMessageSchema = z.object({
+const appendedUserMessageSchema = z.object({
+  message: storedMessageSchema,
+  requestBudgetLimit: z.number().int().nonnegative().nullable(),
+}).strict();
+const appendedAssistantMessageSchema = z.object({
   message: storedMessageSchema,
 }).strict();
 
 export type PersistedChatMessage = z.infer<typeof storedMessageSchema>;
+export type PersistedChatHistory = z.infer<typeof historySchema>;
+export type PersistedUserChatMessage = PersistedChatMessage & {
+  requestBudgetLimit: number | null;
+};
 
 async function responseJson(response: Response): Promise<unknown> {
   try {
@@ -52,7 +62,7 @@ export async function loadPersistedChat(
   apiUrl: string,
   token: string,
   chatId: string,
-): Promise<PersistedChatMessage[] | null> {
+): Promise<PersistedChatHistory | null> {
   const response = await fetch(
     `${apiUrl}/api/chats/${encodeURIComponent(chatId)}/messages`,
     {
@@ -67,7 +77,7 @@ export async function loadPersistedChat(
   if (!parsed.success) {
     throw new Error("The chat API returned an invalid conversation.");
   }
-  return parsed.data.messages;
+  return parsed.data;
 }
 
 export async function saveUserChatMessage(
@@ -75,7 +85,8 @@ export async function saveUserChatMessage(
   token: string,
   chatId: string,
   content: string,
-): Promise<PersistedChatMessage> {
+  requestBudgetLimit?: number,
+): Promise<PersistedUserChatMessage> {
   const response = await fetch(
     `${apiUrl}/api/chats/${encodeURIComponent(chatId)}/messages`,
     {
@@ -84,17 +95,23 @@ export async function saveUserChatMessage(
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(requestBudgetLimit === undefined ? {} : { requestBudgetLimit }),
+      }),
       cache: "no-store",
     },
   );
   const body = await responseJson(response);
   if (!response.ok) throw new Error(errorText(body));
-  const parsed = appendedMessageSchema.safeParse(body);
+  const parsed = appendedUserMessageSchema.safeParse(body);
   if (!parsed.success || parsed.data.message.role !== "user") {
     throw new Error("The chat API returned an invalid saved user message.");
   }
-  return parsed.data.message;
+  return {
+    ...parsed.data.message,
+    requestBudgetLimit: parsed.data.requestBudgetLimit,
+  };
 }
 
 export async function saveAssistantChatMessage(
@@ -118,7 +135,7 @@ export async function saveAssistantChatMessage(
   );
   const body = await responseJson(response);
   if (!response.ok) throw new Error(errorText(body));
-  const parsed = appendedMessageSchema.safeParse(body);
+  const parsed = appendedAssistantMessageSchema.safeParse(body);
   if (!parsed.success || parsed.data.message.role !== "assistant") {
     throw new Error("The chat API returned an invalid saved assistant message.");
   }

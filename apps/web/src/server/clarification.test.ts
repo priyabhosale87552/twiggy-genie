@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import {
+  clarificationForFoodRequest,
+  clarificationStreamResponse,
+} from "./clarification.js";
+
+describe("food request clarification gate", () => {
+  it("requires one clarification for vague requests before tools are created", () => {
+    expect(clarificationForFoodRequest("something nice", [], false))
+      .toBe("What kind of food or dish are you in the mood for?");
+    expect(clarificationForFoodRequest("something nice", [], true))
+      .toBe("Please name a dish, cuisine, restaurant, or specific food goal before I search.");
+  });
+
+  it("allows concrete goals and contextual quantity changes", () => {
+    expect(clarificationForFoodRequest(
+      "order something spicy under 300, no peanuts",
+      [],
+      false,
+    )).toBeNull();
+    expect(clarificationForFoodRequest(
+      "order from Spice House 7, whatever they recommend",
+      [],
+      false,
+    )).toBeNull();
+    expect(clarificationForFoodRequest(
+      "make it two",
+      ["chicken biryani for two"],
+      false,
+    )).toBeNull();
+  });
+
+  it("asks when a contextual follow-up has no concrete prior request", () => {
+    expect(clarificationForFoodRequest("make it two", [], false))
+      .toBe("What kind of food or dish are you in the mood for?");
+  });
+
+  it("returns the clarification using the UI message stream protocol", async () => {
+    const response = clarificationStreamResponse("What kind of food would you like?");
+    const body = await response.text();
+
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    expect(body).toContain("What kind of food would you like?");
+    expect(body).toContain("text-start");
+    expect(body).toContain("text-end");
+  });
+});

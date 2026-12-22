@@ -13,8 +13,18 @@ import {
 import { createAuthenticatedMcpClient } from "@/server/mcp-client";
 import { logRedactedError } from "@/server/redacted-error";
 import { approvalSessionKey } from "@/server/chat-session";
+import {
+  clarificationForFoodRequest,
+  clarificationStreamResponse,
+} from "@/server/clarification";
 import { previewAfterCartChange } from "@/server/order-confirmation";
-import { extractBudgetLimit } from "@/server/request-budget";
+import { extractBudgetLimit, historicalBudgetLimit } from "@/server/request-budget";
+import {
+  dailyQuotaUserMessage,
+  isDailyQuotaError,
+  isRateLimitError,
+  rateLimitUserMessage,
+} from "@/server/rate-limit";
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "@/server/chat-storage";
 import { parseChatRequest } from "@/server/chat-request";
 
@@ -62,12 +72,49 @@ export async function POST(request: Request): Promise<Response> {
   const { chatId, text } = parsedBody.request;
   let close: (() => Promise<void>) | undefined;
   try {
-    const storedMessages = await loadPersistedChat(apiUrl, token, chatId);
-    if (!storedMessages) {
+    const storedChat = await loadPersistedChat(apiUrl, token, chatId);
+    if (!storedChat) {
       return NextResponse.json({ error: "This chat was not found." }, { status: 404 });
     }
 
-    const savedUserMessage = await saveUserChatMessage(apiUrl, token, chatId, text);
+    const storedMessages = storedChat.messages;
+    const budgetLimits = [
+      storedChat.chat.requestBudgetLimit,
+      historicalBudgetLimit(storedMessages),
+      extractBudgetLimit(text),
+    ].filter((limit): limit is number => limit !== null && limit !== undefined);
+    const requestBudget = budgetLimits.length > 0 ? Math.min(...budgetLimits) : undefined;
+    const savedUserMessage = await saveUserChatMessage(
+      apiUrl,
+      token,
+      chatId,
+      text,
+      requestBudget,
+    );
+    const ledger = getApprovalLedger(approvalSessionKey(token, chatId));
+    if (savedUserMessage.requestBudgetLimit !== null) {
+      ledger.setRequestBudgetLimit(savedUserMessage.requestBudgetLimit);
+    }
+    if (storedMessages.some((message) =>
+      message.role === "assistant" && message.content.includes("?")
+    )) {
+      ledger.markClarificationAsked();
+    }
+    ledger.beginUserMessage(text);
+
+    const clarification = clarificationForFoodRequest(
+      text,
+      storedMessages
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+      ledger.hasAskedClarification(),
+    );
+    if (clarification) {
+      ledger.markClarificationAsked();
+      await saveAssistantChatMessage(apiUrl, token, chatId, clarification, []);
+      return clarificationStreamResponse(clarification);
+    }
+
     const messages: ModelMessage[] = storedMessages
       .filter((message) => message.content.trim().length > 0)
       .map((message) =>
@@ -76,22 +123,6 @@ export async function POST(request: Request): Promise<Response> {
         : { role: "assistant", content: message.content }
       );
     messages.push({ role: "user", content: savedUserMessage.content });
-
-    const ledger = getApprovalLedger(approvalSessionKey(token, chatId));
-    const requestBudget = extractBudgetLimit(text);
-    if (requestBudget !== undefined) {
-      ledger.setRequestBudgetLimit(requestBudget);
-    } else if (ledger.getRequestBudgetLimit() === null) {
-      for (const message of [...storedMessages].reverse()) {
-        if (message.role !== "user") continue;
-        const previousBudget = extractBudgetLimit(message.content);
-        if (previousBudget !== undefined) {
-          ledger.setRequestBudgetLimit(previousBudget);
-          break;
-        }
-      }
-    }
-    ledger.beginUserMessage(text);
 
     const { client, transport } = createAuthenticatedMcpClient(token);
     let closed = false;
@@ -147,7 +178,11 @@ export async function POST(request: Request): Promise<Response> {
       },
     });
     const streamedResponse = result.toUIMessageStreamResponse({
-      onError: () => "Genie could not complete this request. Check the server logs.",
+      onError: (error) => isDailyQuotaError(error)
+        ? dailyQuotaUserMessage()
+        : isRateLimitError(error)
+          ? rateLimitUserMessage()
+          : "Genie could not complete this request. Check the server logs.",
     });
     return new Response(streamedResponse.body, {
       status: streamedResponse.status,

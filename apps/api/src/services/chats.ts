@@ -1,3 +1,5 @@
+import { MAX_BUDGET_LIMIT } from "./commerce.js";
+
 export type ChatMessageRole = "user" | "assistant";
 
 export interface StoredToolActivity {
@@ -12,6 +14,7 @@ export interface ChatSummary {
   title: string;
   createdAt: Date;
   updatedAt: Date;
+  requestBudgetLimit: number | null;
 }
 
 export interface StoredChatMessage {
@@ -35,6 +38,7 @@ export interface ChatStore {
     content: string,
     toolActivity: StoredToolActivity[],
     createdAt: Date,
+    requestBudgetLimit?: number,
   ): Promise<StoredChatMessage | null>;
 }
 
@@ -78,8 +82,17 @@ export function createChatServices(store: ChatStore, options: { now?: () => Date
     role: ChatMessageRole,
     content: string,
     toolActivity: StoredToolActivity[] = [],
+    requestBudgetLimit?: number,
   ) {
     assertChatMessage(role, content, toolActivity);
+    if (
+      requestBudgetLimit !== undefined &&
+      (!Number.isSafeInteger(requestBudgetLimit) ||
+        requestBudgetLimit < 0 ||
+        requestBudgetLimit > MAX_BUDGET_LIMIT)
+    ) {
+      throw new RangeError("Request budget must be a supported non-negative integer.");
+    }
     const message = await store.appendMessage(
       userId,
       chatId,
@@ -87,6 +100,7 @@ export function createChatServices(store: ChatStore, options: { now?: () => Date
       content,
       toolActivity,
       now(),
+      requestBudgetLimit,
     );
     if (!message) {
       throw new ChatNotFoundError();
@@ -98,8 +112,26 @@ export function createChatServices(store: ChatStore, options: { now?: () => Date
     listChats: (userId: string) => store.listChats(userId),
     createChat: (userId: string) => store.createChat(userId, now()),
     getMessages,
-    appendUserMessage: (userId: string, chatId: string, content: string) =>
-      appendMessage(userId, chatId, "user", content),
+    appendUserMessage: async (
+      userId: string,
+      chatId: string,
+      content: string,
+      requestBudgetLimit?: number,
+    ) => {
+      const message = await appendMessage(
+        userId,
+        chatId,
+        "user",
+        content,
+        [],
+        requestBudgetLimit,
+      );
+      const chat = await store.getChat(userId, chatId);
+      if (!chat) {
+        throw new ChatNotFoundError();
+      }
+      return { message, requestBudgetLimit: chat.requestBudgetLimit };
+    },
     appendAssistantMessage: (
       userId: string,
       chatId: string,

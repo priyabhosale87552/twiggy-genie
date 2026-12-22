@@ -5,6 +5,7 @@ const chatSummarySchema = z.object({
   title: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  requestBudgetLimit: z.number().int().nonnegative().nullable(),
 }).strict();
 
 const toolActivitySchema = z.object({

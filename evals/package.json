@@ -1,5 +1,13 @@
 {
   "name": "@twiggy/evals",
   "version": "1.0.0",
-  "private": true
+  "private": true,
+  "scripts": {
+    "eval": "node src/run.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "pg": "^8.16.3"
+  }
 }

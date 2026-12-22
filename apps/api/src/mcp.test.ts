@@ -269,6 +269,13 @@ describe("MCP Streamable HTTP endpoint", () => {
     expect(search.structuredContent).toMatchObject({
       restaurants: [{ id: "R001", eta_minutes: 20 }],
     });
+    const dishSearch = await client.callTool({
+      name: "search_restaurants",
+      arguments: { dishName: "Mysore Masala Dosa" },
+    });
+    expect(dishSearch.structuredContent).toMatchObject({
+      restaurants: [{ id: "R001" }],
+    });
 
     const menu = await client.callTool({
       name: "get_menu",
@@ -318,6 +325,10 @@ describe("MCP Streamable HTTP endpoint", () => {
     expect(services.commerce.searchRestaurants).toHaveBeenCalledWith(
       "user-a",
       { cuisine: "South Indian", maxEtaMinutes: 30 },
+    );
+    expect(services.commerce.searchRestaurants).toHaveBeenCalledWith(
+      "user-a",
+      { dishName: "Mysore Masala Dosa" },
     );
     expect(services.commerce.setCartQuantity).toHaveBeenCalledWith(
       "user-a",

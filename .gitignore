@@ -4,4 +4,5 @@
 node_modules/
 dist/
 .next/
+evals/.eval-run-checkpoint.json*
 .neon
