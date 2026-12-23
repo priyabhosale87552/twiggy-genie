@@ -60,6 +60,7 @@ describe("workspace data parsing", () => {
         id: "O001",
         confirmationId: "C001",
         status: "PLACED",
+        etaMinutes: 28,
         total: 850,
         createdAt: "2026-12-22T00:00:00.000Z",
         items: [{

@@ -90,6 +90,19 @@ function statusForServiceError(error: unknown): number {
 
 function sendServiceError(error: unknown, response: Response): void {
   const status = statusForServiceError(error);
+  if (status === 500) {
+    const name = error instanceof Error ? error.name : "UnknownError";
+    const message = error instanceof Error ? error.message : String(error);
+    const stack = error instanceof Error ? error.stack ?? "" : "";
+    const databaseUrl = process.env.DATABASE_URL ?? "";
+    const redact = (value: string) => {
+      const safe = databaseUrl ? value.split(databaseUrl).join("[REDACTED]") : value;
+      return safe
+        .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1[REDACTED]@");
+    };
+    console.error(`[api commerce] ${redact(name)}: ${redact(message)}\n${redact(stack)}`);
+  }
   response.status(status).json({
     error: status === 500 ? "The request could not be completed." :
       error instanceof Error ? error.message : "The request could not be completed.",

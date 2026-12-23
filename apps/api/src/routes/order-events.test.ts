@@ -4,6 +4,8 @@ import { createApp } from "../app.js";
 import { OrderNotFoundError } from "../services/orders.js";
 import { createOrderEventsRouter } from "./order-events.js";
 
+const orderId = "11111111-1111-4111-8111-111111111111";
+
 const auth = {
   getUserIdFromBearerToken: vi.fn(async (header?: string) => {
     if (header === "Bearer user-a") return "user-a";
@@ -26,18 +28,18 @@ describe("order status event stream", () => {
       if (userId !== "user-a") throw new OrderNotFoundError();
       return { id: "O1", status: "PLACED", etaMinutes: 30 };
     });
-    const response = await request(makeApp(trackOrder)).get("/api/orders/O1/events").set("authorization", "Bearer user-b");
+    const response = await request(makeApp(trackOrder)).get(`/api/orders/${orderId}/events`).set("authorization", "Bearer user-b");
     expect(response.status).toBe(404);
-    expect(trackOrder).toHaveBeenCalledWith("user-b", "O1");
+    expect(trackOrder).toHaveBeenCalledWith("user-b", orderId);
   });
 
   it("streams status changes in order and ends at DELIVERED", async () => {
     const states = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
     let index = 0;
     const trackOrder = vi.fn(async () => ({
-      id: "O1", status: states[Math.min(index++, states.length - 1)], etaMinutes: Math.max(0, 4 - index),
+      id: orderId, status: states[Math.min(index++, states.length - 1)], etaMinutes: Math.max(0, 4 - index),
     }));
-    const response = await request(makeApp(trackOrder)).get("/api/orders/O1/events").set("authorization", "Bearer user-a");
+    const response = await request(makeApp(trackOrder)).get(`/api/orders/${orderId}/events`).set("authorization", "Bearer user-a");
     expect(response.status).toBe(200);
     expect(response.headers["content-type"]).toContain("text/event-stream");
     const statuses = [...response.text.matchAll(/"status":"([A-Z_]+)"/g)].map((match) => match[1]);
@@ -46,8 +48,8 @@ describe("order status event stream", () => {
   });
 
   it("sends the current state first on reconnect and immediately closes a delivered order", async () => {
-    const trackOrder = vi.fn(async () => ({ id: "O1", status: "DELIVERED", etaMinutes: 0 }));
-    const response = await request(makeApp(trackOrder)).get("/api/orders/O1/events").set("authorization", "Bearer user-a");
+    const trackOrder = vi.fn(async () => ({ id: orderId, status: "DELIVERED", etaMinutes: 0 }));
+    const response = await request(makeApp(trackOrder)).get(`/api/orders/${orderId}/events`).set("authorization", "Bearer user-a");
     expect(response.text).toContain('"status":"DELIVERED","etaMinutes":0');
     expect(trackOrder).toHaveBeenCalledTimes(1);
   });

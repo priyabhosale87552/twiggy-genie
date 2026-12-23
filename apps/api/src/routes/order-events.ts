@@ -4,7 +4,7 @@ import { AuthError, UnauthorizedTokenError, type AuthService } from "../services
 import { OrderNotFoundError, type createOrderServices } from "../services/orders.js";
 
 type OrderServices = ReturnType<typeof createOrderServices>;
-const orderIdSchema = z.string().trim().min(1).max(100);
+const orderIdSchema = z.string().uuid();
 const terminalStatuses = new Set(["DELIVERED", "CANCELLED"]);
 
 export function createOrderEventsRouter(

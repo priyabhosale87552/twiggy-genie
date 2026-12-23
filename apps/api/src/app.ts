@@ -42,6 +42,9 @@ export function createApp(
     if (restServices.chats) {
       app.use(createChatRouter(auth, restServices.chats));
     }
+    if (restServices.preferenceMemory) {
+      app.use(createPreferenceMemoryRouter(auth, restServices.preferenceMemory));
+    }
     if (restServices.orders) {
       app.use(createOrdersRouter(auth, restServices.orders));
       app.use(createOrderEventsRouter(auth, restServices.orders, {
@@ -55,7 +58,7 @@ export function createApp(
     }
     app.use(createCommerceRouter(auth, restServices.commerce, restServices.orders));
   }
-  if (restServices?.preferenceMemory) {
+  if (restServices?.preferenceMemory && !restServices.orders && !restServices.chats) {
     if (!auth) throw new Error("Preference memory routes require authentication.");
     app.use(createPreferenceMemoryRouter(auth, restServices.preferenceMemory));
   }
@@ -66,6 +69,18 @@ export function createApp(
     app.use(createMcpRouter(auth, mcpServices));
   }
   const handleErrors: ErrorRequestHandler = (error, _request, response, _next) => {
+    const name = error instanceof Error ? error.name : "UnknownError";
+    const message = error instanceof Error ? error.message : String(error);
+    const stack = error instanceof Error ? error.stack ?? "" : "";
+    const secrets = [process.env.DATABASE_URL ?? ""];
+    const redact = (value: string) => {
+      let safe = value;
+      for (const secret of secrets) if (secret) safe = safe.split(secret).join("[REDACTED]");
+      return safe
+        .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, "$1[REDACTED]@");
+    };
+    console.error(`[api error] ${redact(name)}: ${redact(message)}\n${redact(stack)}`);
     if (error instanceof AuthError) {
       response.status(error.statusCode).json({ error: error.message });
       return;

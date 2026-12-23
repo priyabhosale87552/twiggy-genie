@@ -2,7 +2,7 @@ export function redactErrorMessage(error: unknown, secrets: readonly string[] = 
   const causes: string[] = [];
   let current: unknown = error;
   for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
-    causes.push(`${current.name}: ${current.message}`);
+    causes.push(`${current.name}: ${current.message}${current.stack ? `\n${current.stack}` : ""}`);
     current = current.cause;
   }
   if (causes.length === 0) causes.push(String(error));

@@ -12,6 +12,7 @@ describe("redacted server errors", () => {
     const result = redactErrorMessage(error, [apiKey, token]);
 
     expect(result).toContain("Error: Gemini returned 401");
+    expect(result).toContain("redacted-error.test.ts");
     expect(result).not.toContain(apiKey);
     expect(result).not.toContain(token);
     expect(result).not.toContain("Bearer opaque-user-token");
