@@ -815,9 +815,7 @@ export function GenieChat() {
 
   useEffect(() => {
     let active = true;
-    void refreshPreferenceMemory().catch((error: unknown) => {
-      if (active) setMemoryNotice(error instanceof Error ? error.message : "Could not load your order memory.");
-    }).finally(() => {
+    void refreshPreferenceMemory().catch(() => undefined).finally(() => {
       if (active) setMemoryLoading(false);
     });
     return () => { active = false; };

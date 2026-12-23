@@ -81,6 +81,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const apiUrl = process.env.TWIGGY_API_URL ?? "http://127.0.0.1:3000";
   const { chatId, text } = parsedBody.request;
+  let preferenceMemoryLookupFailed = false;
   let close: (() => Promise<void>) | undefined;
   try {
     const storedChat = await loadPersistedChat(apiUrl, token, chatId);
@@ -146,6 +147,7 @@ export async function POST(request: Request): Promise<Response> {
         if (!memory.success) throw new Error("Memory response was invalid.");
         messages.unshift(preferenceMemoryMessage(memory.data, text, isNewChat));
       } catch (error) {
+        preferenceMemoryLookupFailed = true;
         logRedactedError("preference memory lookup", error, [token, apiUrl]);
         messages.unshift(preferenceMemoryUnavailableMessage());
       }
@@ -192,12 +194,14 @@ export async function POST(request: Request): Promise<Response> {
           if (checkedReply.replaced) {
             console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
           }
-          safeAssistantText = checkedReply.text;
+          safeAssistantText = preferenceMemoryLookupFailed
+            ? `I couldn't load your history right now.\n\n${checkedReply.text}`
+            : checkedReply.text;
           await saveAssistantChatMessage(
             apiUrl,
             token,
             chatId,
-            checkedReply.text,
+            safeAssistantText,
             toolActivity,
           );
         } catch (error) {

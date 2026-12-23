@@ -74,4 +74,30 @@ describe("chat route dish claim safety", () => {
       warning.mockRestore();
     }
   });
+
+  it.each([404, 500])("continues the chat without memory when the memory endpoint returns %s", async (statusCode) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("{}", { status: statusCode }),
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "my usual" }),
+      }));
+      const body = await response.text();
+      expect(response.status).toBe(200);
+      expect(body).toContain("I couldn't load your history right now.");
+      expect(mocks.savedAssistant).toHaveBeenCalledWith(
+        "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+        expect.stringContaining("I couldn't load your history right now."), expect.any(Array),
+      );
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("[preference memory lookup]"));
+      expect(body).not.toContain("test-token");
+    } finally {
+      fetchMock.mockRestore();
+      logged.mockRestore();
+    }
+  });
 });

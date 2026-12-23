@@ -45,6 +45,6 @@ export function preferenceMemoryMessage(
 export function preferenceMemoryUnavailableMessage(): ModelMessage {
   return {
     role: "system",
-    content: "Order-memory lookup failed. Do not infer or invent the user's usual order from other context. Tell the user you could not load their order memory and ask what they want.",
+    content: "Order-memory lookup failed. Continue handling the user's request without memory and do not infer or invent their usual order. Since they asked for their usual, include this exact sentence in your reply: `I couldn't load your history right now`. Then ask what they would like instead.",
   };
 }
