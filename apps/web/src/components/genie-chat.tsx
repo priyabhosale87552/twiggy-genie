@@ -5,7 +5,7 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfilePanel } from "@/components/profile-panel";
-import { isExplicitOrderApproval, isExplicitOrderRefusal } from "@/lib/order-approval-text";
+import { isExplicitOrderRefusal } from "@/lib/order-approval-text";
 import {
   getChatViewState,
   getToolActivity,
@@ -17,6 +17,7 @@ import {
 } from "@/lib/chat-view";
 import { formatToolTraceDetails, summarizeToolCall, toolTraceState } from "@/lib/tool-trace";
 import { preferenceMemorySchema, type PreferenceMemoryView } from "@/lib/preference-memory";
+import { hasBrowserSpeechRecognition, safeVoiceSubmission, textForSpeech, transcriptFromSpeech } from "@/lib/voice";
 import {
   parseChatHistory,
   parseChatList,
@@ -32,6 +33,29 @@ const money = new Intl.NumberFormat("en-IN", {
   currency: "INR",
   maximumFractionDigits: 0,
 });
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onresult: ((event: { results: ArrayLike<{ 0?: { transcript?: string }; isFinal?: boolean }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type BrowserSpeechRecognitionConstructor = new () => BrowserSpeechRecognition;
+
+function speechRecognitionConstructor(): BrowserSpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const speechWindow = window as Window & {
+    SpeechRecognition?: BrowserSpeechRecognitionConstructor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionConstructor;
+  };
+  return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition ?? null;
+}
 
 function errorMessage(value: unknown, fallback: string): string {
   return typeof value === "object" &&
@@ -270,6 +294,13 @@ function ChatConversation({
     clearError,
   } = useChat({ transport });
   const [input, setInput] = useState("");
+  const [speechRecognitionAvailable, setSpeechRecognitionAvailable] = useState(false);
+  const [voiceLanguage, setVoiceLanguage] = useState<"en-IN" | "hi-IN">("en-IN");
+  const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "processing" | "error">("idle");
+  const [voiceError, setVoiceError] = useState("");
+  const [voiceDraft, setVoiceDraft] = useState(false);
+  const [readRepliesAloud, setReadRepliesAloud] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState("");
   const [placingOrder, setPlacingOrder] = useState(false);
@@ -281,6 +312,10 @@ function ChatConversation({
   const [trackingOrders, setTrackingOrders] = useState<Array<{ id: string; status: OrderListEntry["status"]; etaMinutes: number }>>([]);
   const scrollRef = useRef<HTMLElement>(null);
   const wasBusy = useRef(false);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const recognitionHeardSpeech = useRef(false);
+  const voiceTurnWasBusy = useRef(false);
+  const lastSpokenAssistantId = useRef<string | null>(null);
   const viewState = useMemo(() => getChatViewState(messages), [messages]);
   const visiblePreview = viewState.preview &&
     viewState.preview.confirmationId !== dismissedPreviewId &&
@@ -288,6 +323,121 @@ function ChatConversation({
     ? viewState.preview
     : null;
   const isBusy = isChatBusy(status);
+
+  useEffect(() => {
+    setSpeechRecognitionAvailable(hasBrowserSpeechRecognition(
+      typeof window === "undefined" ? undefined : window as Window & {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      },
+    ));
+    return () => {
+      recognitionRef.current?.stop();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (voiceStatus !== "processing") return;
+    if (isBusy) voiceTurnWasBusy.current = true;
+    else if (voiceTurnWasBusy.current) {
+      voiceTurnWasBusy.current = false;
+      setVoiceStatus("idle");
+    } else if (error) {
+      setVoiceStatus("error");
+      setVoiceError("Genie could not process that message. Please try again or type it.");
+    }
+  }, [error, isBusy, voiceStatus]);
+
+  useEffect(() => {
+    const latestAssistant = [...messages].reverse().find((message) => message.role === "assistant");
+    if (!latestAssistant) return;
+    if (!readRepliesAloud) {
+      lastSpokenAssistantId.current = latestAssistant.id;
+      return;
+    }
+    if (status !== "ready" || lastSpokenAssistantId.current === latestAssistant.id) return;
+    lastSpokenAssistantId.current = latestAssistant.id;
+    if (!("speechSynthesis" in window)) return;
+    const reply = latestAssistant.parts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n");
+    const spoken = textForSpeech(reply);
+    if (!spoken) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    utterance.lang = voiceLanguage;
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => {
+      setIsSpeaking(false);
+      setVoiceStatus("error");
+      setVoiceError("Could not read that reply aloud.");
+    };
+    window.speechSynthesis.speak(utterance);
+  }, [messages, readRepliesAloud, status, voiceLanguage]);
+
+  function toggleListening(): void {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+    const Recognition = speechRecognitionConstructor();
+    if (!Recognition) {
+      setSpeechRecognitionAvailable(false);
+      return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = voiceLanguage;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognitionHeardSpeech.current = false;
+    recognition.onstart = () => {
+      setVoiceError("");
+      setVoiceStatus("listening");
+      setVoiceDraft(true);
+    };
+    recognition.onresult = (event) => {
+      const transcript = transcriptFromSpeech(event);
+      if (!transcript) return;
+      recognitionHeardSpeech.current = true;
+      setInput(transcript);
+      setVoiceDraft(true);
+      setVoiceError("");
+    };
+    recognition.onerror = (event) => {
+      recognitionRef.current = null;
+      setVoiceStatus("error");
+      setVoiceError(event.error === "not-allowed" || event.error === "service-not-allowed"
+        ? "Microphone permission was denied. Allow microphone access or type your request."
+        : event.error === "no-speech"
+          ? "No speech was heard. Try again or type your request."
+          : "Speech recognition failed. Try again or type your request.");
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      if (!recognitionHeardSpeech.current) {
+        setVoiceStatus("error");
+        setVoiceError("No speech was heard. Try again or type your request.");
+      } else {
+        setVoiceStatus("idle");
+      }
+    };
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setVoiceStatus("error");
+      setVoiceError("Microphone could not start. Check permission or type your request.");
+    }
+  }
+
+  function stopSpeaking(): void {
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    setIsSpeaking(false);
+  }
 
   useEffect(() => {
     let active = true;
@@ -403,9 +553,14 @@ function ChatConversation({
     });
   }, [messages, status]);
 
-  function sendUserMessage(text: string) {
+  function sendUserMessage(text: string, fromVoice = false) {
     if (!text || isBusy || placingOrder || historyLoading) return;
     setPlacedOrder(null);
+    if (fromVoice) {
+      voiceTurnWasBusy.current = false;
+      setVoiceStatus("processing");
+      setVoiceError("");
+    }
     setApprovalError("");
     setApprovalNotice("");
     setSecondApprovalPending(false);
@@ -530,12 +685,19 @@ function ChatConversation({
     const text = input.trim();
     if (text && !isBusy && !placingOrder && !historyLoading) {
       setInput("");
+      const fromVoice = voiceDraft;
+      setVoiceDraft(false);
+      const safeText = safeVoiceSubmission(text);
       if (isExplicitOrderRefusal(text) && visiblePreview) {
-        void confirmOrder(text);
-      } else if (isExplicitOrderApproval(text)) {
-        void confirmOrder(text);
+        if (fromVoice) {
+          setVoiceStatus("processing");
+          setVoiceError("");
+          void confirmOrder(text).finally(() => setVoiceStatus("idle"));
+        } else {
+          void confirmOrder(text);
+        }
       } else {
-        sendUserMessage(text);
+        sendUserMessage(safeText, fromVoice);
       }
     }
   }
@@ -655,6 +817,50 @@ function ChatConversation({
           </section>
         )}
         <form className="chat-form" onSubmit={submit}>
+          <div className="voice-controls">
+            {speechRecognitionAvailable ? (
+              <>
+                <label className="voice-language">
+                  <span>Speech language</span>
+                  <select
+                    aria-label="Speech language"
+                    disabled={isBusy || placingOrder || historyLoading || voiceStatus === "listening"}
+                    onChange={(event) => setVoiceLanguage(event.target.value as "en-IN" | "hi-IN")}
+                    value={voiceLanguage}
+                  >
+                    <option value="en-IN">English (India)</option>
+                    <option value="hi-IN">Hindi (India)</option>
+                  </select>
+                </label>
+                <button
+                  aria-label={voiceStatus === "listening" ? "Stop listening" : "Start voice input"}
+                  className="button-secondary voice-button"
+                  disabled={isBusy || placingOrder || historyLoading || Boolean(historyError)}
+                  onClick={toggleListening}
+                  type="button"
+                >
+                  {voiceStatus === "listening" ? "Stop listening" : "Use microphone"}
+                </button>
+              </>
+            ) : (
+              <span className="voice-fallback" role="status">Voice input isn’t supported in this browser. Typing still works.</span>
+            )}
+            <label className="voice-read-toggle">
+              <input
+                checked={readRepliesAloud}
+                onChange={(event) => {
+                  setReadRepliesAloud(event.target.checked);
+                  if (!event.target.checked) stopSpeaking();
+                }}
+                type="checkbox"
+              />
+              Read replies aloud
+            </label>
+            {isSpeaking && <button className="button-secondary voice-button" onClick={stopSpeaking} type="button">Stop speaking</button>}
+          </div>
+          {voiceStatus === "listening" && <p className="voice-state" role="status">Listening… Edit the transcript before sending.</p>}
+          {voiceStatus === "processing" && <p className="voice-state" role="status">Processing your message…</p>}
+          {voiceStatus === "error" && voiceError && <p className="voice-error" role="alert">{voiceError}</p>}
           <input
             aria-label="Message Genie"
             className="chat-input"
