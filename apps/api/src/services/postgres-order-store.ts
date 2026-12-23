@@ -11,6 +11,7 @@ import type {
   OrderTransaction,
   StoredOrder,
 } from "./orders.js";
+import type { PreferenceHistoryRow, PreferenceMemoryStore } from "./preference-memory.js";
 
 interface ProfileRow extends QueryResultRow, UserProfile {}
 
@@ -412,5 +413,68 @@ export class PostgresOrderStore implements OrderStore {
       }
     }
     return [...orders.values()];
+  }
+}
+
+interface PreferenceHistoryDbRow extends QueryResultRow {
+  order_id: string;
+  created_at: Date;
+  total_price: number;
+  dish_id: string;
+  dish_name: string;
+  quantity: number;
+  unit_price: number;
+  restaurant_id: string | null;
+  restaurant_name: string | null;
+  restaurant_is_open: boolean | null;
+  veg_type: string | null;
+  spice_level: number | null;
+}
+
+export class PostgresPreferenceMemoryStore implements PreferenceMemoryStore {
+  constructor(private readonly pool: Pool) {}
+
+  async listPreferenceHistory(userId: string): Promise<PreferenceHistoryRow[]> {
+    const result = await this.pool.query<PreferenceHistoryDbRow>(
+      `SELECT o.id AS order_id, o.created_at, o.total_price,
+              oi.dish_id, oi.dish_name, oi.quantity, oi.unit_price,
+              r.id AS restaurant_id, r.name AS restaurant_name,
+              r.is_open AS restaurant_is_open, d.veg_type, d.spice_level
+       FROM profiles p
+       JOIN orders o ON o.user_id = p.user_id
+       JOIN order_items oi ON oi.order_id = o.id
+       LEFT JOIN dishes d ON d.id = oi.dish_id
+       LEFT JOIN restaurants r ON r.id = d.restaurant_id
+       WHERE p.user_id = $1
+         AND o.status <> 'CANCELLED'
+         AND (p.order_memory_cleared_at IS NULL OR o.created_at > p.order_memory_cleared_at)
+       ORDER BY o.created_at DESC, o.id DESC, oi.dish_id`,
+      [userId],
+    );
+    return result.rows.map((row) => ({
+      orderId: row.order_id,
+      createdAt: row.created_at,
+      total: row.total_price,
+      dishId: row.dish_id,
+      dishName: row.dish_name,
+      quantity: row.quantity,
+      unitPrice: row.unit_price,
+      restaurantId: row.restaurant_id,
+      restaurantName: row.restaurant_name,
+      restaurantOpen: row.restaurant_is_open,
+      vegType: row.veg_type,
+      spiceLevel: row.spice_level,
+    }));
+  }
+
+  async clearPreferenceHistory(userId: string, clearedAt: Date): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE profiles
+       SET order_memory_cleared_at = $2, updated_at = now()
+       WHERE user_id = $1
+       RETURNING user_id`,
+      [userId, clearedAt],
+    );
+    return result.rowCount === 1;
   }
 }

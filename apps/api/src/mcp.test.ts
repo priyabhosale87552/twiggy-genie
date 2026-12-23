@@ -33,6 +33,7 @@ const order = {
   id: orderId,
   confirmationId,
   status: "PLACED" as OrderStatus,
+  etaMinutes: 30,
   total: 120,
   createdAt,
   items: [{
@@ -90,7 +91,7 @@ function makeServices(): McpServices {
           }],
           matchingDishes: [],
           suggestions: [],
-          dishSearchStatus: "not_requested",
+          dishSearchStatus: "not_requested" as const,
           hasNearMatches: false,
           message: null,
         };

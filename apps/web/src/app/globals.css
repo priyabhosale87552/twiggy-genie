@@ -328,6 +328,31 @@ button:disabled {
   text-align: center;
 }
 
+.usual-memory-card {
+  background: #f5f7f4;
+  border: 1px solid #d8e4d8;
+  border-radius: 0.75rem;
+  margin: 0.75rem 0;
+  padding: 0.8rem 1rem;
+}
+
+.usual-memory-card p {
+  margin: 0.25rem 0 0.65rem;
+}
+
+.tracking-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.tracking-card {
+  border-left: 4px solid var(--accent, #f08a24);
+}
+
+.clear-memory-button {
+  margin-top: 0.75rem;
+}
+
 .conversation-welcome h2 {
   margin-bottom: 0.5rem;
 }
@@ -389,8 +414,16 @@ button:disabled {
   text-transform: capitalize;
 }
 
-.tool-status-output-error {
+.tool-status-failed {
   color: #a32020;
+}
+
+.tool-status-running {
+  color: #8a6b1e;
+}
+
+.tool-status-done {
+  color: #236742;
 }
 
 .tool-input {

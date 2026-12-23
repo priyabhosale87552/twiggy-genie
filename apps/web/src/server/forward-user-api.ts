@@ -4,7 +4,7 @@ import { TOKEN_COOKIE } from "@/lib/auth-route";
 
 export async function forwardUserApiRequest(
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
 ): Promise<NextResponse> {
   const token = (await cookies()).get(TOKEN_COOKIE)?.value;
   if (!token) {

@@ -346,10 +346,13 @@ export function createOrderServices(store: OrderStore, options: OrderServiceOpti
   }
 
   function presentOrder(order: StoredOrder, currentTime: Date) {
+    const status = deriveOrderStatus(order, currentTime, timing);
+    const remainingMs = Math.max(0, timing.deliveredAfterMs - Math.max(0, currentTime.getTime() - order.createdAt.getTime()));
     return {
       id: order.id,
       confirmationId: order.confirmationId,
-      status: deriveOrderStatus(order, currentTime, timing),
+      status,
+      etaMinutes: status === "DELIVERED" || status === "CANCELLED" ? 0 : Math.ceil(remainingMs / 60_000),
       total: order.totalPrice,
       createdAt: order.createdAt,
       items: order.items.map((item) => ({

@@ -31,6 +31,12 @@ import {
 } from "../../../server/rate-limit";
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "../../../server/chat-storage";
 import { parseChatRequest } from "../../../server/chat-request";
+import { preferenceMemorySchema } from "../../../lib/preference-memory";
+import {
+  preferenceMemoryMessage,
+  preferenceMemoryUnavailableMessage,
+  shouldLoadPreferenceMemory,
+} from "../../../server/preference-memory-context";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -83,6 +89,7 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const storedMessages = storedChat.messages;
+    const isNewChat = storedMessages.length === 0;
     const budgetLimits = [
       storedChat.chat.requestBudgetLimit,
       historicalBudgetLimit(storedMessages),
@@ -126,6 +133,23 @@ export async function POST(request: Request): Promise<Response> {
         : { role: "assistant", content: message.content }
       );
     messages.push({ role: "user", content: savedUserMessage.content });
+
+    if (shouldLoadPreferenceMemory(text, isNewChat)) {
+      try {
+        const memoryResponse = await fetch(`${apiUrl}/api/orders/memory`, {
+          headers: { authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        if (!memoryResponse.ok) throw new Error(`Memory endpoint returned ${memoryResponse.status}.`);
+        const memoryResult: unknown = await memoryResponse.json();
+        const memory = preferenceMemorySchema.safeParse(memoryResult);
+        if (!memory.success) throw new Error("Memory response was invalid.");
+        messages.unshift(preferenceMemoryMessage(memory.data, text, isNewChat));
+      } catch (error) {
+        logRedactedError("preference memory lookup", error, [token, apiUrl]);
+        messages.unshift(preferenceMemoryUnavailableMessage());
+      }
+    }
 
     const { client, transport } = createAuthenticatedMcpClient(token);
     let closed = false;

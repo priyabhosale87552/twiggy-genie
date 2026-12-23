@@ -181,6 +181,7 @@ describe("chat services", () => {
         if (authorization === "Bearer user-b") return "user-b";
         throw new UnauthorizedTokenError();
       },
+      logout: async () => undefined,
     };
     const app = createApp(auth, undefined, { chats });
     const created = await request(app)

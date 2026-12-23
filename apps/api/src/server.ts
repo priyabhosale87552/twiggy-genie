@@ -6,11 +6,13 @@ import { createDatabasePool } from "./db/pool.js";
 import { createAuthService } from "./services/auth.js";
 import { createCommerceServices } from "./services/commerce.js";
 import { createOrderServices } from "./services/orders.js";
+import { createPreferenceMemoryService } from "./services/preference-memory.js";
 import { createChatServices } from "./services/chats.js";
 import { PostgresAuthStore } from "./services/postgres-auth-store.js";
 import { PostgresChatStore } from "./services/postgres-chat-store.js";
 import { PostgresCommerceStore } from "./services/postgres-commerce-store.js";
 import { PostgresOrderStore } from "./services/postgres-order-store.js";
+import { PostgresPreferenceMemoryStore } from "./services/postgres-order-store.js";
 import { shouldEnforceRestaurantHours } from "./runtime-config.js";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -33,8 +35,12 @@ const commerce = createCommerceServices(new PostgresCommerceStore(pool), {
   enforceHours,
 });
 const orders = createOrderServices(new PostgresOrderStore(pool), { cityCenters, enforceHours });
+const preferenceMemory = createPreferenceMemoryService(new PostgresPreferenceMemoryStore(pool), commerce);
 const chats = createChatServices(new PostgresChatStore(pool));
-const app = createApp(auth, { commerce, orders }, { commerce, chats, orders });
+const orderEventPollIntervalMs = Number(process.env.ORDER_EVENT_POLL_INTERVAL_MS ?? 1_000);
+const app = createApp(auth, { commerce, orders }, {
+  commerce, chats, orders, preferenceMemory, orderEventPollIntervalMs,
+});
 
 app.listen(port, () => {
   console.log(`API listening on port ${port}`);

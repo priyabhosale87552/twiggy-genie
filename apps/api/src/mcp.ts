@@ -172,6 +172,7 @@ const orderSchema = z.object({
     "DELIVERED",
     "CANCELLED",
   ]),
+  etaMinutes: z.number().int().nonnegative(),
   total: z.number(),
   createdAt: z.string(),
   items: z.array(z.object({

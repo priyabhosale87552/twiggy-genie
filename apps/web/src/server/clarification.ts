@@ -12,6 +12,9 @@ const namedRestaurantPattern =
   /\b(?:from|at)\s+((?:[A-Z0-9][\p{L}\p{N}'’&-]*)(?:\s+[A-Z0-9][\p{L}\p{N}'’&-]*){0,4})\b/u;
 
 function hasConcreteFoodGoal(text: string): boolean {
+  if (/\b(?:my usual|the usual|usual order|same as last time)\b/i.test(text)) {
+    return true;
+  }
   if (foodGoalPattern.test(text) || namedRestaurantPattern.test(text)) {
     return true;
   }

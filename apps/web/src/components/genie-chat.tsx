@@ -15,6 +15,8 @@ import {
   type OrderPreviewView,
   type ToolActivity,
 } from "@/lib/chat-view";
+import { formatToolTraceDetails, summarizeToolCall, toolTraceState } from "@/lib/tool-trace";
+import { preferenceMemorySchema, type PreferenceMemoryView } from "@/lib/preference-memory";
 import {
   parseChatHistory,
   parseChatList,
@@ -30,29 +32,6 @@ const money = new Intl.NumberFormat("en-IN", {
   currency: "INR",
   maximumFractionDigits: 0,
 });
-
-const toolLabels: Record<string, string> = {
-  search_restaurants: "Search restaurants",
-  get_menu: "Get menu",
-  add_to_cart: "Update cart",
-  view_cart: "View cart",
-  preview_order: "Preview order",
-  place_order: "Place order",
-  track_order: "Track order",
-  cancel_order: "Cancel order",
-};
-
-function displayState(state: string): string {
-  return state.replaceAll("-", " ");
-}
-
-function jsonForDisplay(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value);
-  } catch {
-    return "Could not display tool input.";
-  }
-}
 
 function errorMessage(value: unknown, fallback: string): string {
   return typeof value === "object" &&
@@ -131,20 +110,16 @@ function uiMessagesForHistory(messages: PersistedChatMessage[]): UIMessage[] {
 }
 
 function ToolTrace({ activity }: { activity: ToolActivity }) {
+  const state = toolTraceState(activity.state, activity.output, activity.error);
   return (
-    <details className="tool-trace" open={activity.state === "output-error"}>
+    <details className="tool-trace" open={state === "Failed"}>
       <summary>
-        <span className="tool-trace-label">
-          {toolLabels[activity.name] ?? activity.name}
-        </span>
-        <span className={`tool-status tool-status-${activity.state}`}>
-          {displayState(activity.state)}
+        <span className="tool-trace-label">{summarizeToolCall(activity)}</span>
+        <span className={`tool-status tool-status-${state.toLocaleLowerCase()}`}>
+          {state}
         </span>
       </summary>
-      {activity.input !== undefined && (
-        <pre className="tool-input">{jsonForDisplay(activity.input)}</pre>
-      )}
-      {activity.error && <p className="form-error">{activity.error}</p>}
+      <pre className="tool-input">{formatToolTraceDetails(activity.input, activity.output ?? activity.error)}</pre>
     </details>
   );
 }
@@ -264,6 +239,7 @@ function ChatConversation({
   onOpenHistory,
   onOpenAccount,
   onRefreshChats,
+  memory,
 }: {
   chat: ChatSummary;
   onChatActivity: (chatId: string, text: string) => void;
@@ -272,6 +248,7 @@ function ChatConversation({
   onOpenHistory: () => void;
   onOpenAccount: () => void;
   onRefreshChats: () => Promise<void>;
+  memory: PreferenceMemoryView | null;
 }) {
   const transport = useMemo(() => new DefaultChatTransport({
     api: "/api/chat",
@@ -301,6 +278,7 @@ function ChatConversation({
   const [approvalNotice, setApprovalNotice] = useState("");
   const [dismissedPreviewId, setDismissedPreviewId] = useState<string | null>(null);
   const [placedOrder, setPlacedOrder] = useState<{ id: string; status: string } | null>(null);
+  const [trackingOrders, setTrackingOrders] = useState<Array<{ id: string; status: OrderListEntry["status"]; etaMinutes: number }>>([]);
   const scrollRef = useRef<HTMLElement>(null);
   const wasBusy = useRef(false);
   const viewState = useMemo(() => getChatViewState(messages), [messages]);
@@ -310,6 +288,49 @@ function ChatConversation({
     ? viewState.preview
     : null;
   const isBusy = isChatBusy(status);
+
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/orders", { cache: "no-store" }).then(async (response) => {
+      const result: unknown = await response.json();
+      const orders = response.ok ? parseOrderList(result) : null;
+      if (active && orders) {
+        setTrackingOrders(orders.filter((order) => order.status !== "DELIVERED" && order.status !== "CANCELLED")
+          .map((order) => ({ id: order.id, status: order.status, etaMinutes: 0 })));
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!placedOrder) return;
+    setTrackingOrders((previous) => previous.some((order) => order.id === placedOrder.id)
+      ? previous
+      : [...previous, { id: placedOrder.id, status: "PLACED", etaMinutes: 0 }]);
+  }, [placedOrder]);
+
+  const trackingOrderIds = trackingOrders.map((order) => order.id).join(",");
+  useEffect(() => {
+    const sources = trackingOrderIds.split(",").filter(Boolean).map((orderId) => {
+      const source = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/events`);
+      source.addEventListener("order-status", (event) => {
+        try {
+          const data: unknown = JSON.parse((event as MessageEvent<string>).data);
+          if (typeof data !== "object" || data === null || !("status" in data) ||
+              typeof data.status !== "string" || !("etaMinutes" in data) || typeof data.etaMinutes !== "number") return;
+          setTrackingOrders((previous) => previous.map((order) => order.id === orderId
+            ? { ...order, status: data.status as OrderListEntry["status"], etaMinutes: data.etaMinutes as number }
+            : order));
+          setPlacedOrder((previous) => previous?.id === orderId && previous.status !== data.status
+            ? { ...previous, status: data.status as string }
+            : previous);
+          if (data.status === "DELIVERED" || data.status === "CANCELLED") source.close();
+        } catch { /* Ignore malformed stream events. */ }
+      });
+      return source;
+    });
+    return () => { for (const source of sources) source.close(); };
+  }, [trackingOrderIds]);
 
   const reloadHistory = useCallback(async (): Promise<void> => {
     const response = await fetch(
@@ -538,6 +559,25 @@ function ChatConversation({
             <p>Ask for a dish, cuisine, price range, or delivery time.</p>
           </div>
         )}
+        {!historyLoading && !historyError && messages.length === 0 && memory?.hasHistory && memory.suggestion && (
+          <section aria-label="Your usual order suggestion" className="usual-memory-card">
+            {memory.suggestion.status === "available" && memory.suggestion.price !== null ? (
+              <>
+                <p>Your usual from {memory.suggestion.restaurantName ?? "your past orders"}: {memory.suggestion.name} x{memory.suggestion.quantity}, {money.format(memory.suggestion.price)}. Want me to add it?</p>
+                <button disabled={isBusy || placingOrder || historyLoading} onClick={() => sendUserMessage("Add my usual")} type="button">
+                  Add my usual
+                </button>
+              </>
+            ) : (
+              <>
+                <p>Your usual, {memory.suggestion.name}, is no longer available safely.</p>
+                {memory.suggestion.alternative
+                  ? <p>A current safe option is {memory.suggestion.alternative.name} from {memory.suggestion.alternative.restaurantName}, {money.format(memory.suggestion.alternative.price)}.</p>
+                  : <p>I can search for another safe option if you would like.</p>}
+              </>
+            )}
+          </section>
+        )}
         {messages.map((message) => {
           return (
             <article className="chat-message" data-role={message.role} key={message.id}>
@@ -587,6 +627,18 @@ function ChatConversation({
             <p>Status: <strong>{placedOrder.status}</strong></p>
           </section>
         )}
+        {trackingOrders.length > 0 && (
+          <section aria-label="Live order tracking" className="tracking-list" aria-live="polite">
+            {trackingOrders.map((order) => (
+              <article className="order-preview tracking-card" key={order.id}>
+                <p className="eyebrow">Live order tracking</p>
+                <p>Order <strong>{order.id}</strong></p>
+                <p>Status: <strong>{order.status.replaceAll("_", " ")}</strong></p>
+                <p>{order.status === "DELIVERED" ? "Delivered" : order.status === "CANCELLED" ? "Cancelled" : `Estimated time remaining: ${order.etaMinutes} min`}</p>
+              </article>
+            ))}
+          </section>
+        )}
         <form className="chat-form" onSubmit={submit}>
           <input
             aria-label="Message Genie"
@@ -619,6 +671,10 @@ function ChatSidebar({
   onNewChat,
   onSelectChat,
   onRefreshOrders,
+  memoryHasHistory,
+  clearingMemory,
+  onClearMemory,
+  memoryNotice,
 }: {
   chats: ChatSummary[];
   selectedChatId: string | null;
@@ -630,6 +686,10 @@ function ChatSidebar({
   onNewChat: () => void;
   onSelectChat: (chat: ChatSummary) => void;
   onRefreshOrders: () => void;
+  memoryHasHistory: boolean;
+  clearingMemory: boolean;
+  onClearMemory: () => void;
+  memoryNotice: string;
 }) {
   return (
     <aside
@@ -692,6 +752,15 @@ function ChatSidebar({
             ))}
           </ul>
         )}
+        <button
+          className="button-secondary clear-memory-button"
+          disabled={!memoryHasHistory || clearingMemory}
+          onClick={onClearMemory}
+          type="button"
+        >
+          {clearingMemory ? "Clearing..." : "Clear my history"}
+        </button>
+        {memoryNotice && <p className="muted-copy" role="status">{memoryNotice}</p>}
       </section>
     </aside>
   );
@@ -711,6 +780,48 @@ export function GenieChat() {
   const [creatingChat, setCreatingChat] = useState(false);
   const [drawer, setDrawer] = useState<"history" | "account" | null>(null);
   const [ordersReload, setOrdersReload] = useState(0);
+  const [preferenceMemory, setPreferenceMemory] = useState<PreferenceMemoryView | null>(null);
+  const [memoryLoading, setMemoryLoading] = useState(true);
+  const [clearingMemory, setClearingMemory] = useState(false);
+  const [memoryNotice, setMemoryNotice] = useState("");
+
+  const refreshPreferenceMemory = useCallback(async (): Promise<void> => {
+    const response = await fetch("/api/orders/memory", { cache: "no-store" });
+    const result: unknown = await response.json();
+    const parsed = preferenceMemorySchema.safeParse(result);
+    if (!response.ok || !parsed.success) throw new Error("Could not load your order memory.");
+    setPreferenceMemory(parsed.data);
+  }, []);
+
+  const clearPreferenceMemory = useCallback(async (): Promise<void> => {
+    if (clearingMemory || !preferenceMemory?.hasHistory) return;
+    setClearingMemory(true);
+    setMemoryNotice("");
+    try {
+      const response = await fetch("/api/orders/memory", { method: "DELETE", cache: "no-store" });
+      const result: unknown = await response.json();
+      if (!response.ok) throw new Error(errorMessage(result, "Could not clear your history."));
+      setPreferenceMemory({
+        hasHistory: false, mostOrderedDishes: [], mostOrderedRestaurants: [],
+        usualDiet: null, usualSpiceLevel: null, lastOrder: null, suggestion: null,
+      });
+      setMemoryNotice("Your order memory was cleared. Your orders were not deleted.");
+    } catch (error) {
+      setMemoryNotice(error instanceof Error ? error.message : "Could not clear your history.");
+    } finally {
+      setClearingMemory(false);
+    }
+  }, [clearingMemory, preferenceMemory]);
+
+  useEffect(() => {
+    let active = true;
+    void refreshPreferenceMemory().catch((error: unknown) => {
+      if (active) setMemoryNotice(error instanceof Error ? error.message : "Could not load your order memory.");
+    }).finally(() => {
+      if (active) setMemoryLoading(false);
+    });
+    return () => { active = false; };
+  }, [refreshPreferenceMemory]);
 
   async function createChat(): Promise<ChatSummary> {
     const response = await fetch("/api/chats", {
@@ -878,6 +989,10 @@ export function GenieChat() {
         ordersError={ordersError}
         ordersLoading={ordersLoading}
         selectedChatId={selectedChat?.id ?? null}
+        memoryHasHistory={preferenceMemory?.hasHistory ?? false}
+        clearingMemory={clearingMemory}
+        onClearMemory={() => void clearPreferenceMemory()}
+        memoryNotice={memoryNotice}
       />
       <div className="chat-center">
         {workspaceLoading && <p className="loading-message" role="status">Loading your chats...</p>}
@@ -899,6 +1014,7 @@ export function GenieChat() {
             onOpenHistory={() => setDrawer("history")}
             onOrderPlaced={() => setOrdersReload((value) => value + 1)}
             onRefreshChats={refreshChats}
+            memory={memoryLoading ? null : preferenceMemory}
           />
         )}
       </div>

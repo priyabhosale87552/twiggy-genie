@@ -6,12 +6,17 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createChatRouter } from "./routes/chats.js";
 import { createOrdersRouter } from "./routes/orders.js";
 import { createCommerceRouter } from "./routes/commerce.js";
+import { createPreferenceMemoryRouter } from "./routes/preference-memory.js";
+import { createOrderEventsRouter } from "./routes/order-events.js";
 import type { createCommerceServices } from "./services/commerce.js";
+import type { createPreferenceMemoryService } from "./services/preference-memory.js";
 import type { createChatServices } from "./services/chats.js";
 import type { createOrderServices } from "./services/orders.js";
 
 export interface RestServices {
   commerce?: ReturnType<typeof createCommerceServices>;
+  preferenceMemory?: ReturnType<typeof createPreferenceMemoryService>;
+  orderEventPollIntervalMs?: number;
   chats?: ReturnType<typeof createChatServices>;
   orders?: ReturnType<typeof createOrderServices>;
 }
@@ -39,6 +44,9 @@ export function createApp(
     }
     if (restServices.orders) {
       app.use(createOrdersRouter(auth, restServices.orders));
+      app.use(createOrderEventsRouter(auth, restServices.orders, {
+        pollIntervalMs: restServices.orderEventPollIntervalMs,
+      }));
     }
   }
   if (restServices?.commerce) {
@@ -46,6 +54,10 @@ export function createApp(
       throw new Error("REST commerce routes require authentication and order services.");
     }
     app.use(createCommerceRouter(auth, restServices.commerce, restServices.orders));
+  }
+  if (restServices?.preferenceMemory) {
+    if (!auth) throw new Error("Preference memory routes require authentication.");
+    app.use(createPreferenceMemoryRouter(auth, restServices.preferenceMemory));
   }
   if (mcpServices) {
     if (!auth) {

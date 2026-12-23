@@ -13,8 +13,12 @@ CREATE TABLE IF NOT EXISTS profiles (
   allergens text[] NOT NULL DEFAULT '{}',
   city text NOT NULL,
   default_budget integer CHECK (default_budget IS NULL OR default_budget >= 0),
+  order_memory_cleared_at timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE profiles
+  ADD COLUMN IF NOT EXISTS order_memory_cleared_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS tokens (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
