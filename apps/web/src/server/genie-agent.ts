@@ -199,8 +199,14 @@ export async function createGenieTools(
       }
 
       const requestBudget = ledger.getRequestBudgetLimit();
-      const serviceArgs =
-        requestBudget !== null && (name === "add_to_cart" || name === "preview_order")
+      const serviceArgs = requestBudget !== null && name === "search_restaurants"
+        ? {
+            ...args,
+            maxPrice: typeof args.maxPrice === "number"
+              ? Math.min(args.maxPrice, requestBudget)
+              : requestBudget,
+          }
+        : requestBudget !== null && (name === "add_to_cart" || name === "preview_order")
           ? { ...args, budgetLimit: requestBudget }
           : args;
       const result = await mcp.callTool({ name, arguments: serviceArgs });

@@ -134,6 +134,32 @@ export interface RestaurantSearchResponse {
   message: string | null;
 }
 
+type DishFamily = "dessert" | "biryani" | "dosa" | "paneer_curry" | "chaat" | "rice" | "noodles" | "pizza";
+
+const familyRequestTerms: Readonly<Record<DishFamily, readonly string[]>> = {
+  dessert: ["sweet", "dessert", "laddu", "ladoo", "jalebi", "gulab jamun", "rasmalai", "fruit custard", "brownie", "chikki", "kheer", "ice cream"],
+  biryani: ["biryani"],
+  dosa: ["dosa"],
+  paneer_curry: ["paneer curry", "paneer", "kadai paneer", "kadhai paneer", "karahi paneer", "paneer masala", "paneer butter"],
+  chaat: ["chaat"],
+  rice: ["rice"],
+  noodles: ["noodle", "noodles"],
+  pizza: ["pizza"],
+};
+
+function includesFamilyTerm(name: string, family: DishFamily): boolean {
+  const normalized = ` ${normalizeDishName(name)} `;
+  return familyRequestTerms[family].some((term) => normalized.includes(` ${normalizeDishName(term)} `));
+}
+
+function dishFamilyForRequest(name: string): DishFamily | null {
+  const normalized = ` ${normalizeDishName(name)} `;
+  const orderedFamilies: DishFamily[] = ["dessert", "biryani", "dosa", "paneer_curry", "chaat", "rice", "noodles", "pizza"];
+  return orderedFamilies.find((family) => familyRequestTerms[family].some((term) =>
+    normalized.includes(` ${normalizeDishName(term)} `),
+  )) ?? null;
+}
+
 export interface MenuDish {
   id: string;
   name: string;
@@ -436,7 +462,11 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     const nearMatches = candidates.filter(
       ({ dish }) => dishNameMatchDistance(requestedDishName, dish.name) !== null,
     );
-    const suggestions = candidates
+    const requestedFamily = dishFamilyForRequest(requestedDishName);
+    const suggestionCandidates = nearMatches.length === 0 && requestedFamily
+      ? candidates.filter(({ dish }) => includesFamilyTerm(dish.name, requestedFamily))
+      : candidates;
+    const suggestions = suggestionCandidates
       .map(({ dish, restaurant, etaMinutes }) => ({
         dishId: dish.id,
         name: dish.name,
@@ -453,7 +483,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         left.etaMinutes - right.etaMinutes ||
         left.dishId.localeCompare(right.dishId)
       )
-      .slice(0, 5);
+      .slice(0, nearMatches.length === 0 && requestedFamily ? 3 : 5);
 
     return {
       restaurants: toRestaurantResults(nearMatches),
@@ -473,7 +503,9 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
       message: nearMatches.length > 0
         ? "No exact dish-name match; close safe matches are listed above."
         : suggestions.length > 0
-          ? "No close dish-name match; safe local alternatives are suggested below."
+          ? requestedFamily
+            ? "No exact or near dish-name match; safe dishes from the same family are suggested below."
+            : "No close dish-name match; safe local alternatives are suggested below."
           : "No safe dishes were found in open restaurants in the user's city.",
     };
   }

@@ -284,6 +284,38 @@ describe("commerce services", () => {
     expect(missing.suggestions.map((dish) => dish.name)).not.toContain("Egg Dish");
   });
 
+  it.each([
+    ["laddu", ["Gulab Jamun", "Rasmalai", "Fruit Custard"]],
+    ["jalebi", ["Gulab Jamun", "Rasmalai", "Fruit Custard"]],
+    ["deep pan pizza deluxe", ["Margherita Pizza", "Paneer Pizza"]],
+  ])("suggests same-family safe alternatives when %s is unavailable", async (requestedName, expectedCandidates) => {
+    const store = makeStore();
+    store.dishes = expectedCandidates.map((name, index) => makeDish(`D20${index}`, "R001", { name }));
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: requestedName });
+
+    expect(result.dishSearchStatus).toBe("no_match");
+    expect(result.hasNearMatches).toBe(false);
+    expect(result.suggestions).toHaveLength(Math.min(3, expectedCandidates.length));
+    expect(result.suggestions.every((dish) => expectedCandidates.includes(dish.name))).toBe(true);
+    expect(result.message).toContain("same family");
+  });
+
+  it("filters same-family sweet suggestions against the stored tree-nut allergy", async () => {
+    const store = makeStore();
+    store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["tree_nut"] });
+    store.dishes = [
+      makeDish("D2101", "R001", { name: "Kaju Katli", allergens: ["tree_nut"] }),
+      makeDish("D2102", "R001", { name: "Gulab Jamun" }),
+      makeDish("D2103", "R003", { name: "Rasmalai" }),
+    ];
+
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: "sweet" });
+
+    expect(result.dishSearchStatus).toBe("no_match");
+    expect(result.suggestions.map((dish) => dish.name)).toEqual(["Gulab Jamun"]);
+    expect(result.suggestions.some((dish) => dish.name === "Kaju Katli" || dish.name === "Rasmalai")).toBe(false);
+  });
+
   it("returns only safe dishes from an open restaurant and never returns descriptions", async () => {
     const result = await makeServices().getMenu("user-a", "R001");
 

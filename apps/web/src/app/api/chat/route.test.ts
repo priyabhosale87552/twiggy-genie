@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   savedAssistant: vi.fn(),
   streamedText: "Kadai Paneer (Regular) is a huge serving.",
+  searchInput: {} as unknown,
+  searchOutput: undefined as unknown,
   recordTool: undefined as undefined | ((activity: unknown) => void),
 }));
 
@@ -32,8 +34,8 @@ vi.mock("../../../server/genie-agent", () => ({
   },
   streamGenieTurn: async (input: { onTurnFinish: (value: { text: string }) => Promise<void> }) => {
     mocks.recordTool?.({
-      callId: "c1", name: "search_restaurants", input: {},
-      output: { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
+      callId: "c1", name: "search_restaurants", input: mocks.searchInput,
+      output: mocks.searchOutput ?? { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
     });
     await input.onTurnFinish({ text: mocks.streamedText });
     return { toUIMessageStreamResponse: () => new Response([
@@ -52,6 +54,8 @@ describe("chat route dish claim safety", () => {
     mocks.savedAssistant.mockClear();
     mocks.recordTool = undefined;
     mocks.streamedText = "Kadai Paneer (Regular) is a huge serving.";
+    mocks.searchInput = {};
+    mocks.searchOutput = undefined;
   });
 
   it("replaces unsupported variant claims in the real chat route response", async () => {
@@ -99,5 +103,47 @@ describe("chat route dish claim safety", () => {
       fetchMock.mockRestore();
       logged.mockRestore();
     }
+  });
+
+  it("does not surface or request memory for an unrelated chat request", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    try {
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "show paneer" }),
+      }));
+      const body = await response.text();
+      expect(response.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(body).not.toContain("I couldn't load your history right now");
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("builds unavailable dish replies from same-family search data in the chat route", async () => {
+    mocks.streamedText = "I could not find that dish.";
+    mocks.searchInput = { dishName: "laddu" };
+    mocks.searchOutput = {
+      dishSearchStatus: "no_match",
+      hasNearMatches: false,
+      message: "No exact or near dish-name match; safe dishes from the same family are suggested below.",
+      suggestions: [{ name: "Gulab Jamun", price: 100, etaMinutes: 20 }],
+    };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order laddu" }),
+    }));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("laddu isn't available in your city");
+    expect(body).toContain("Gulab Jamun — ₹100, 20 min ETA");
+    expect(mocks.savedAssistant).toHaveBeenCalledWith(
+      "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+      expect.stringContaining("Gulab Jamun — ₹100, 20 min ETA"), expect.any(Array),
+    );
   });
 });

@@ -32,6 +32,7 @@ import {
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "../../../server/chat-storage";
 import { parseChatRequest } from "../../../server/chat-request";
 import { preferenceMemorySchema } from "../../../lib/preference-memory";
+import { dishUnavailableReply } from "../../../server/dish-search-reply";
 import {
   preferenceMemoryMessage,
   preferenceMemoryUnavailableMessage,
@@ -194,9 +195,11 @@ export async function POST(request: Request): Promise<Response> {
           if (checkedReply.replaced) {
             console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
           }
+          const noMatchReply = dishUnavailableReply(toolActivity);
+          const finalReply = noMatchReply ?? checkedReply.text;
           safeAssistantText = preferenceMemoryLookupFailed
-            ? `I couldn't load your history right now.\n\n${checkedReply.text}`
-            : checkedReply.text;
+            ? `I couldn't load your history right now.\n\n${finalReply}`
+            : finalReply;
           await saveAssistantChatMessage(
             apiUrl,
             token,

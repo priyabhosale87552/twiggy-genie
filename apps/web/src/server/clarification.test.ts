@@ -13,6 +13,9 @@ describe("food request clarification gate", () => {
   });
 
   it("allows concrete goals and contextual quantity changes", () => {
+    expect(clarificationForFoodRequest("order laddu", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("jalebi", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("pizza", [], false)).toBeNull();
     expect(clarificationForFoodRequest(
       "order something spicy under 300, no peanuts",
       [],
