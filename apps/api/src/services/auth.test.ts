@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import request from "supertest";
 import { createApp } from "../app.js";
+import type { McpServices } from "../mcp.js";
 import {
   createAuthService,
   InvalidCredentialsError,
@@ -68,6 +69,13 @@ class MemoryAuthStore implements AuthStore, AuthTransaction {
 
   async getTokenByHash(tokenHash: string): Promise<StoredToken | null> {
     return this.tokens.get(tokenHash) ?? null;
+  }
+
+  async revokeTokenByHash(tokenHash: string, revokedAt: Date): Promise<boolean> {
+    const token = this.tokens.get(tokenHash);
+    if (!token || token.revokedAt !== null || token.expiresAt <= revokedAt) return false;
+    this.tokens.set(tokenHash, { ...token, revokedAt });
+    return true;
   }
 }
 
@@ -178,6 +186,62 @@ describe("authentication services", () => {
     setNow(new Date("2026-12-21T10:00:01Z"));
     await expect(auth.getUserIdFromBearerToken(`Bearer ${issued.token}`))
       .rejects.toBeInstanceOf(UnauthorizedTokenError);
+  });
+
+  it("revokes only the current token and leaves other users' tokens valid", async () => {
+    const { auth } = makeAuthFixture();
+    const first = await auth.createEvalToken(evalProfile);
+    const second = await auth.createEvalToken({ ...evalProfile, city: "Pune" });
+
+    await auth.logout(`Bearer ${first.token}`);
+    await expect(auth.getUserIdFromBearerToken(`Bearer ${first.token}`))
+      .rejects.toBeInstanceOf(UnauthorizedTokenError);
+    await expect(auth.getUserIdFromBearerToken(`Bearer ${second.token}`))
+      .resolves.toMatch(/^user-/);
+  });
+
+  it("rejects a logged-out token on the API and MCP while another user's token remains valid", async () => {
+    const { auth } = makeAuthFixture();
+    const loggedOut = await auth.createEvalToken(evalProfile);
+    const otherUser = await auth.createEvalToken({ ...evalProfile, city: "Pune" });
+    const app = createApp(auth, {} as McpServices);
+
+    const logout = await request(app)
+      .post("/api/auth/logout")
+      .set("Authorization", `Bearer ${loggedOut.token}`);
+    expect(logout.status).toBe(204);
+
+    const oldApiToken = await request(app)
+      .get("/api/profile")
+      .set("Authorization", `Bearer ${loggedOut.token}`);
+    expect(oldApiToken.status).toBe(401);
+    const otherApiToken = await request(app)
+      .get("/api/profile")
+      .set("Authorization", `Bearer ${otherUser.token}`);
+    expect(otherApiToken.status).toBe(200);
+
+    const mcpInitialize = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "logout-test", version: "1.0.0" },
+      },
+    };
+    const oldMcpToken = await request(app)
+      .post("/mcp")
+      .set("Authorization", `Bearer ${loggedOut.token}`)
+      .set("Accept", "application/json, text/event-stream")
+      .send(mcpInitialize);
+    expect(oldMcpToken.status).toBe(401);
+    const otherMcpToken = await request(app)
+      .post("/mcp")
+      .set("Authorization", `Bearer ${otherUser.token}`)
+      .set("Accept", "application/json, text/event-stream")
+      .send({ ...mcpInitialize, id: 2 });
+    expect(otherMcpToken.status).toBe(200);
   });
 
   it("isolates profile get and update by bearer identity, not request-supplied user ids", async () => {

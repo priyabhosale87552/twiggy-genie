@@ -28,6 +28,11 @@ export function createAuthRouter(auth: AuthService): Router {
     response.status(200).json(await auth.createEvalToken(request.body));
   });
 
+  router.post("/api/auth/logout", async (request, response) => {
+    await auth.logout(request.get("authorization"));
+    response.status(204).end();
+  });
+
   router.use("/api/profile", async (request, response, next) => {
     try {
       const userId = await auth.getUserIdFromBearerToken(request.get("authorization"));

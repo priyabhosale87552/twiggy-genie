@@ -5,10 +5,13 @@ import { createMcpRouter, type McpServices } from "./mcp.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createChatRouter } from "./routes/chats.js";
 import { createOrdersRouter } from "./routes/orders.js";
+import { createCommerceRouter } from "./routes/commerce.js";
+import type { createCommerceServices } from "./services/commerce.js";
 import type { createChatServices } from "./services/chats.js";
 import type { createOrderServices } from "./services/orders.js";
 
 export interface RestServices {
+  commerce?: ReturnType<typeof createCommerceServices>;
   chats?: ReturnType<typeof createChatServices>;
   orders?: ReturnType<typeof createOrderServices>;
 }
@@ -37,6 +40,12 @@ export function createApp(
     if (restServices.orders) {
       app.use(createOrdersRouter(auth, restServices.orders));
     }
+  }
+  if (restServices?.commerce) {
+    if (!auth || !restServices.orders) {
+      throw new Error("REST commerce routes require authentication and order services.");
+    }
+    app.use(createCommerceRouter(auth, restServices.commerce, restServices.orders));
   }
   if (mcpServices) {
     if (!auth) {

@@ -639,6 +639,9 @@ function ChatSidebar({
       <button className="new-chat-button" disabled={creatingChat} onClick={onNewChat} type="button">
         {creatingChat ? "Creating..." : "+ New chat"}
       </button>
+      <form action="/api/auth/logout" method="post">
+        <button className="button-secondary" type="submit">Log out</button>
+      </form>
       <section className="sidebar-section">
         <h2>History</h2>
         {chats.length === 0 && <p className="muted-copy">No chats yet.</p>}

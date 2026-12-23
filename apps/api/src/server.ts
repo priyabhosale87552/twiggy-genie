@@ -34,7 +34,7 @@ const commerce = createCommerceServices(new PostgresCommerceStore(pool), {
 });
 const orders = createOrderServices(new PostgresOrderStore(pool), { cityCenters, enforceHours });
 const chats = createChatServices(new PostgresChatStore(pool));
-const app = createApp(auth, { commerce, orders }, { chats, orders });
+const app = createApp(auth, { commerce, orders }, { commerce, chats, orders });
 
 app.listen(port, () => {
   console.log(`API listening on port ${port}`);

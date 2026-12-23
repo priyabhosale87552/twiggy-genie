@@ -37,6 +37,7 @@ export interface AuthStore {
   getUserByEmail(email: string): Promise<AuthUser | null>;
   getProfile(userId: string): Promise<StoredAuthProfile | null>;
   getTokenByHash(tokenHash: string): Promise<StoredToken | null>;
+  revokeTokenByHash(tokenHash: string, revokedAt: Date): Promise<boolean>;
 }
 
 export interface AuthService {
@@ -46,6 +47,7 @@ export interface AuthService {
   getProfile(userId: string): Promise<AuthProfile>;
   updateProfile(userId: string, input: unknown): Promise<AuthProfile>;
   getUserIdFromBearerToken(authorization: string | undefined): Promise<string>;
+  logout(authorization: string | undefined): Promise<void>;
 }
 
 export interface AuthServiceOptions {
@@ -386,6 +388,14 @@ export function createAuthService(store: AuthStore, options: AuthServiceOptions 
     });
   }
 
+  async function logout(authorization: string | undefined): Promise<void> {
+    const match = authorization?.match(/^Bearer\s+([A-Za-z0-9_-]{43})$/i);
+    const currentTime = now();
+    if (!match) throw new UnauthorizedTokenError();
+    const revoked = await store.revokeTokenByHash(passwordDigest(match[1]), currentTime);
+    if (!revoked) throw new UnauthorizedTokenError();
+  }
+
   return {
     signup,
     login,
@@ -394,5 +404,6 @@ export function createAuthService(store: AuthStore, options: AuthServiceOptions 
     updateProfile,
     getUserIdFromBearerToken: (authorization) =>
       getUserIdFromBearerToken(authorization, store, now()),
+    logout,
   };
 }

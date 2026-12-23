@@ -21,6 +21,27 @@ The response contains a `token` value to use as the MCP bearer token. The server
 provides `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`,
 `preview_order`, `place_order`, `track_order`, and `cancel_order`.
 
+## REST API
+
+All routes below require `Authorization: Bearer <token>`. The token is the
+only source of user identity. These routes call the same commerce and order
+services as MCP. Input errors return `400`; service errors return JSON with an
+`error` field and an appropriate status.
+
+| Method and path | Input | Result |
+| --- | --- | --- |
+| `GET /api/restaurants` | Optional `cuisine`, `veg`, `minPrice`, `maxPrice`, `minRating`, `maxEta`, `spice`, `dish` query filters | Safe local restaurant and dish search results |
+| `GET /api/restaurants/:id/menu` | Restaurant id in path | Restaurant details and safe menu, without descriptions |
+| `GET /api/cart` | None | Authenticated user's safe cart |
+| `PUT /api/cart/items` | `{ "dishId": "...", "quantity": 1 }`; `quantity: 0` removes it | Updated cart |
+| `POST /api/orders/preview` | Optional `{ "budgetLimit": 500 }` | Cart preview and confirmation id |
+| `POST /api/orders` | `{ "confirmationId": "...", "highValueConfirmed": false }` | Places a confirmed order |
+| `GET /api/orders/:id` | Order id in path | Authenticated user's order status |
+| `POST /api/orders/:id/cancel` | Empty body | Cancels an eligible order |
+
+`POST /api/orders` requires an unexpired, unused confirmation created by a
+preview for the same user and unchanged cart revision.
+
 ## Opening hours and budgets
 
 Restaurants with `is_open: false` are always blocked. The optional India-time

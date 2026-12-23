@@ -67,6 +67,9 @@ function makeAuth(): AuthService {
       }
       throw new UnauthorizedTokenError();
     },
+    async logout() {
+      throw new Error("Not used by MCP tests.");
+    },
   };
 }
 

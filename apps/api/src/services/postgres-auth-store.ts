@@ -175,4 +175,15 @@ export class PostgresAuthStore implements AuthStore {
       ? { userId: row.user_id, expiresAt: row.expires_at, revokedAt: row.revoked_at }
       : null;
   }
+
+  async revokeTokenByHash(tokenHash: string, revokedAt: Date): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE tokens
+       SET revoked_at = $2
+       WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > $2
+       RETURNING token_hash`,
+      [tokenHash, revokedAt],
+    );
+    return result.rowCount === 1;
+  }
 }
