@@ -11,6 +11,19 @@ const spellingVariants: Readonly<Record<string, string>> = {
   tika: "tikka",
   masala: "masala",
   masaala: "masala",
+  idly: "idli",
+  dosai: "dosa",
+  dhosa: "dosa",
+  jilebi: "jalebi",
+  ladoo: "laddu",
+  laddoo: "laddu",
+  ladu: "laddu",
+  lado: "laddu",
+  samoosa: "samosa",
+  chhole: "chole",
+  chana: "chole",
+  bhatura: "bhature",
+  poori: "puri",
 };
 
 export const MAX_NEAR_DISH_NAME_DISTANCE = 2;
@@ -21,6 +34,7 @@ export function normalizeDishName(value: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLocaleLowerCase()
+    .replace(/\b(?:gol\s*gappe|golgappa)\b/g, "pani puri")
     .replace(/([a-z])\1+/g, "$1")
     .replace(/[^a-z0-9]+/g, " ")
     .trim()

@@ -4,9 +4,8 @@ import {
   createUIMessageStreamResponse,
 } from "ai";
 
-const foodGoalPattern = /\b(?:biryani|paneer|chicken|mutton|prawn|shrimp|fish|seafood|egg|dosa|idli|vada|rice|noodles|pasta|pizza|burger|sandwich|wrap|curry|tikka|kebab|soup|salad|dessert|cake|ice cream|breakfast|lunch|dinner|snack|drink|food|meal|indian|chinese|italian|mexican|thai|north indian|south indian|jain)\b/i;
-const actionPattern = /\b(?:order|find|get|recommend|suggest|show|serve|want|need|looking for)\b/i;
-const meaningfulPreferencePattern = /\b(?:spicy|mild|light|healthy|vegetarian|vegan|jain|eggetarian|nonveg|non-veg|allergic|allergy|without|no peanuts?|no dairy|gluten[- ]free)\b/i;
+const foodGoalPattern = /\b(?:biryani|paneer|chicken|mutton|prawn|shrimp|fish|seafood|egg|ande|mungfali|doodh|kaju|badam|laddu|ladoo|jalebi|samosa|idly|dosai|chole|chana|khana|dosa|idli|vada|rice|noodles|pasta|pizza|burger|sandwich|wrap|curry|tikka|kebab|soup|salad|dessert|cake|ice cream|breakfast|lunch|dinner|snack|drink|food|meal|indian|chinese|italian|mexican|thai|north indian|south indian|jain)\b/i;
+const meaningfulPreferencePattern = /\b(?:spicy|spice|mild|hot|teekha|tikha|kam\s+teekha|light|healthy|veg|vegetarian|vegan|jain|eggetarian|nonveg|non[- ]veg|allergic|allergy|without|no peanuts?|no dairy|gluten[- ]free|indian|chinese|italian|mexican|thai|korean|japanese|continental|north\s+indian|south\s+indian|breakfast|brunch|lunch|dinner|snack|dessert|sweet|drink|beverage|\d+\s*(?:rupees?|rs\.?|₹)?\s*(?:under|below|less\s+than|up\s+to|upto|max(?:imum)?|se\s+kam|tak|ke\s+andar)|(?:under|below|less\s+than|up\s+to|upto|max(?:imum)?|se\s+kam|tak|ke\s+andar)\s*(?:₹|rs\.?|rupees?\s*)?\s*\d+)\b/i;
 const contextualFollowUpPattern = /\b(?:make it|set it|change it|add|remove|another|same|double|triple|one more|two|three|four|five)\b/i;
 const nonFoodRequestTerms = new Set([
   "order", "find", "get", "recommend", "suggest", "show", "serve", "want", "need", "looking", "for",
@@ -34,7 +33,7 @@ function hasConcreteFoodGoal(text: string): boolean {
   if (words.length === 1 && !nonFoodRequestTerms.has(words[0]!)) {
     return true;
   }
-  return actionPattern.test(text) && meaningfulPreferencePattern.test(text);
+  return meaningfulPreferencePattern.test(text);
 }
 
 export function clarificationForFoodRequest(

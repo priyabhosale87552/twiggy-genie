@@ -136,6 +136,15 @@ export async function POST(request: Request): Promise<Response> {
         historySaved,
       });
     }
+    if (result.status === "declined") {
+      const historySaved = await persistAssistantMessage(
+        apiUrl,
+        token,
+        parsed.data.chatId,
+        "Okay, I won't place the order.",
+      );
+      return NextResponse.json({ status: "declined", historySaved });
+    }
     if (result.status === "rejected") {
       const historySaved = await persistAssistantMessage(
         apiUrl,

@@ -134,9 +134,9 @@ const searchRestaurantsOutputSchema = fromJsonSchema<RestaurantSearchResponse>({
         properties: {
           dishId: { type: "string" }, name: { type: "string" }, restaurantId: { type: "string" },
           restaurantName: { type: "string" }, cuisine: { type: "string" }, price: { type: "number" },
-          etaMinutes: { type: "number" }, matchType: { type: "string", enum: ["exact", "near"] },
+          etaMinutes: { type: "number" }, spiceLevel: { type: "number" }, matchType: { type: "string", enum: ["exact", "near"] },
         },
-        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "matchType"],
+        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "spiceLevel", "matchType"],
         additionalProperties: false,
       },
     },
@@ -147,9 +147,9 @@ const searchRestaurantsOutputSchema = fromJsonSchema<RestaurantSearchResponse>({
         properties: {
           dishId: { type: "string" }, name: { type: "string" }, restaurantId: { type: "string" },
           restaurantName: { type: "string" }, cuisine: { type: "string" }, price: { type: "number" },
-          etaMinutes: { type: "number" }, editDistance: { type: "integer", minimum: 0 }, nearMatch: { type: "boolean" },
+          etaMinutes: { type: "number" }, spiceLevel: { type: "number" }, editDistance: { type: "integer", minimum: 0 }, nearMatch: { type: "boolean" },
         },
-        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "editDistance", "nearMatch"],
+        required: ["dishId", "name", "restaurantId", "restaurantName", "cuisine", "price", "etaMinutes", "spiceLevel", "editDistance", "nearMatch"],
         additionalProperties: false,
       },
     },
@@ -197,6 +197,7 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
         maxPrice: z.number().finite().nonnegative().optional(),
         minRating: z.number().finite().min(0).max(5).optional(),
         maxSpiceLevel: z.number().int().min(0).max(5).optional(),
+        minSpiceLevel: z.number().int().min(0).max(5).optional(),
         maxEtaMinutes: z.number().finite().nonnegative().optional(),
       }).strict(),
       outputSchema: searchRestaurantsOutputSchema,
@@ -210,12 +211,19 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     "get_menu",
     {
       description: "Get the safe menu for an open restaurant in the user's city.",
-      inputSchema: z.object({ restaurantId: z.string().min(1).max(100) }).strict(),
+      inputSchema: z.object({
+        restaurantId: z.string().min(1).max(100),
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+        minSpiceLevel: z.number().int().min(0).max(5).optional(),
+      }).strict(),
       outputSchema: menuSchema,
     },
-    async ({ restaurantId }) => ({
+    async ({ restaurantId, budgetLimit, minSpiceLevel }) => ({
       structuredContent: menuSchema.parse(
-        await services.commerce.getMenu(userId, restaurantId),
+        await services.commerce.getMenu(userId, restaurantId, {
+          ...(budgetLimit === undefined ? {} : { budgetLimit }),
+          ...(minSpiceLevel === undefined ? {} : { minSpiceLevel }),
+        }),
       ),
     }),
   );

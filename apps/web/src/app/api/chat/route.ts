@@ -22,7 +22,7 @@ import {
   clarificationStreamResponse,
 } from "../../../server/clarification";
 import { previewAfterCartChange } from "../../../server/order-confirmation";
-import { extractBudgetLimit, historicalBudgetLimit } from "../../../server/request-budget";
+import { extractBudgetLimit, extractMinimumSpiceLevel, historicalBudgetLimit } from "../../../server/request-budget";
 import {
   dailyQuotaUserMessage,
   isDailyQuotaError,
@@ -33,6 +33,8 @@ import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from
 import { parseChatRequest } from "../../../server/chat-request";
 import { preferenceMemorySchema } from "../../../lib/preference-memory";
 import { dishUnavailableReply } from "../../../server/dish-search-reply";
+import { extractRequestedQuantity } from "../../../server/hinglish";
+import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../server/dish-choices";
 import {
   preferenceMemoryMessage,
   preferenceMemoryUnavailableMessage,
@@ -44,6 +46,23 @@ export const maxDuration = 60;
 
 function logBadRequest(reason: string): void {
   console.warn(`[api/chat] 400 ${reason}`);
+}
+
+function resultForActivity(result: { isError?: boolean; structuredContent?: unknown; content: Array<{ type: string; text?: string }> }): unknown {
+  if (result.isError) {
+    return { error: result.content.filter((part) => part.type === "text" && part.text).map((part) => part.text).join("\n") || "The MCP tool call failed." };
+  }
+  return result.structuredContent ?? result.content;
+}
+
+function activityError(output: unknown): string | null {
+  return typeof output === "object" && output !== null && "error" in output &&
+    typeof output.error === "string" ? output.error : null;
+}
+
+function dishChoicesReply(choices: ReturnType<typeof buildDishChoices>, lead = "Choose a dish by number:"): string {
+  const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+  return `${lead}\n${choices.map((choice) => `${choice.position}. ${choice.name} — ${choice.restaurantName}, ${money.format(choice.price)}${choice.spiceLevel === undefined ? "" : `, spice ${choice.spiceLevel}/5`} (dish ${choice.dishId})`).join("\n")}\nWhich would you like?`;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -109,12 +128,78 @@ export async function POST(request: Request): Promise<Response> {
     if (savedUserMessage.requestBudgetLimit !== null) {
       ledger.setRequestBudgetLimit(savedUserMessage.requestBudgetLimit);
     }
+    ledger.setRequestQuantity(extractRequestedQuantity(text));
+    ledger.setRequestMinSpiceLevel(extractMinimumSpiceLevel(text) ?? null);
     if (storedMessages.some((message) =>
       message.role === "assistant" && message.content.includes("?")
     )) {
       ledger.markClarificationAsked();
     }
     ledger.beginUserMessage(text);
+
+    const savedChoices = lastDishChoices(storedMessages);
+    const choiceResolution = resolveDishChoice(text, savedChoices);
+    if (choiceResolution.status === "ask_again") {
+      const reply = dishChoicesReply(savedChoices, "I couldn't map that to one of the listed choices. Please choose again:");
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+      return clarificationStreamResponse(reply);
+    }
+    if (choiceResolution.status === "selected") {
+      const selectedChoices = choiceResolution.choices;
+      if (new Set(selectedChoices.map((choice) => choice.restaurantId)).size !== 1) {
+        const reply = "Those dishes are from different restaurants, and the cart can hold dishes from only one restaurant. Please choose one option.";
+        await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+        return clarificationStreamResponse(reply);
+      }
+      const { client, transport } = createAuthenticatedMcpClient(token);
+      const activities: ServerToolActivity[] = [];
+      try {
+        await client.connect(transport);
+        const quantity = ledger.getRequestQuantity() ?? 1;
+        for (const choice of selectedChoices) {
+          const input = {
+            restaurantId: choice.restaurantId,
+            dishId: choice.dishId,
+            quantity,
+            ...(ledger.getRequestBudgetLimit() === null
+              ? {}
+              : { budgetLimit: ledger.getRequestBudgetLimit()! }),
+          };
+          const result = await client.callTool({ name: "add_to_cart", arguments: input });
+          const output = resultForActivity(result);
+          activities.push({ callId: crypto.randomUUID(), name: "add_to_cart", input, output });
+          const failure = activityError(output);
+          if (failure) {
+            if (activities.some((activity) => activity.name === "add_to_cart" && !activityError(activity.output))) {
+              ledger.recordCartChange();
+            }
+            const reply = `I couldn't add ${choice.name}: ${failure}`;
+            await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities);
+            return clarificationStreamResponse(reply);
+          }
+        }
+        ledger.recordCartChange();
+        const mcp: GenieMcpClient = {
+          listTools: () => client.listTools(),
+          callTool: (input) => client.callTool(input),
+          close: () => client.close(),
+        };
+        const previewActivity = await previewAfterCartChange(ledger, mcp, activities);
+        if (previewActivity) activities.push(previewActivity);
+        const names = selectedChoices.map((choice) => `${choice.name} x${quantity}`).join(", ");
+        const preview = previewActivity?.output;
+        const previewLine = typeof preview === "object" && preview !== null &&
+          "total" in preview && typeof preview.total === "number" &&
+          "etaMinutes" in preview && typeof preview.etaMinutes === "number"
+          ? ` Preview total: ₹${preview.total}, ETA ${preview.etaMinutes} min. Please review before approving.`
+          : " The cart was updated.";
+        const reply = `Added ${names}.${previewLine}`;
+        await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities);
+        return clarificationStreamResponse(reply);
+      } finally {
+        await client.close();
+      }
+    }
 
     const clarification = clarificationForFoodRequest(
       text,
@@ -196,7 +281,25 @@ export async function POST(request: Request): Promise<Response> {
             console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
           }
           const noMatchReply = dishUnavailableReply(toolActivity);
-          const finalReply = noMatchReply ?? checkedReply.text;
+          const choices = buildDishChoices(toolActivity);
+          const hasCartAdd = toolActivity.some((activity) => activity.name === "add_to_cart");
+          const failedAdd = toolActivity.find((activity) =>
+            activity.name === "add_to_cart" && activityError(activity.output),
+          );
+          const listReply = choices.length > 0 && !hasCartAdd
+            ? dishChoicesReply(choices, noMatchReply ?? "Here are safe available options:")
+            : null;
+          if (listReply) {
+            toolActivity.push({
+              callId: crypto.randomUUID(),
+              name: "dish_choices",
+              input: {},
+              output: { choices },
+            });
+          }
+          const finalReply = failedAdd
+            ? `I couldn't add the selected dish: ${activityError(failedAdd.output)}`
+            : listReply ?? noMatchReply ?? checkedReply.text;
           safeAssistantText = preferenceMemoryLookupFailed
             ? `I couldn't load your history right now.\n\n${finalReply}`
             : finalReply;

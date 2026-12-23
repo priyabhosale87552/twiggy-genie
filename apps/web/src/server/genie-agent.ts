@@ -12,6 +12,7 @@ import {
   type PlacementAuthorization,
 } from "./approval-ledger.js";
 import { logRedactedError } from "./redacted-error";
+import { replyStyleInstruction } from "./hinglish";
 
 export interface McpToolResult {
   isError?: boolean;
@@ -43,11 +44,14 @@ const searchInput = z.object({
   maxPrice: z.number().nonnegative().optional(),
   minRating: z.number().min(0).max(5).optional(),
   maxSpiceLevel: z.number().int().min(0).max(5).optional(),
+  minSpiceLevel: z.number().int().min(0).max(5).optional(),
   maxEtaMinutes: z.number().nonnegative().optional(),
 }).strict();
 
 const restaurantInput = z.object({
   restaurantId: z.string().min(1).max(100),
+  budgetLimit: z.number().int().min(0).optional(),
+  minSpiceLevel: z.number().int().min(0).max(5).optional(),
 }).strict();
 
 const addToCartInput = z.object({
@@ -117,6 +121,7 @@ function orderInstructions(ledger: ApprovalLedger): string {
     "Describe dishes only with the exact name and fields returned by tools: price, ETA, spice level, veg type, and allergens. Do not invent descriptions or explain what a variant means. Preserve the exact dish name returned by the tool.",
     "Use search_restaurants.dishName to check whether a requested dish exists in a safe menu in the user's city; cuisine filters accept cuisine names only.",
     "Use dishSearchStatus from search_restaurants. When it is matched or near_matches, do not say the dish is unavailable. Only when it is no_match and hasNearMatches is false may you say it is unavailable in the user's city; use the returned safe local suggestions, or inspect local menus if suggestions are empty, and name an alternative actually found. Never add an alternative unless the user asks.",
+    "Understand Hinglish food requests and quantity words: `do` means two and `teen` means three when used as a count; `kar do` is an approval phrase, not a quantity. Understand `mungfali` as peanut, `doodh` as dairy, `ande` as egg, and `kaju`/`badam` as tree nuts. Never change or override the authenticated stored profile; its diet and allergens remain the safety authority.",
     "Always show the latest cart preview and wait for a later user message explicitly approving it before placing an order.",
     "If a preview says it exceeds the profile budget, tell the user and ask whether they want to continue; the profile budget is a warning, not a spending block.",
     "For totals above 2000, ask for a separate second approval in a later user message.",
@@ -139,6 +144,7 @@ export async function createGenieTools(
   }
 
   let queue = Promise.resolve();
+  let failedAddReason: string | null = null;
   function serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = queue.then(work);
     queue = result.then(() => undefined, () => undefined);
@@ -161,6 +167,12 @@ export async function createGenieTools(
 
       if (name === "preview_order") {
         ledger.recordCartChange();
+      }
+
+      if (name === "search_restaurants" && failedAddReason) {
+        const output = { error: `Search stopped because the cart add failed: ${failedAddReason}` };
+        recordActivity(output);
+        return output;
       }
 
       if (name === "place_order") {
@@ -199,19 +211,41 @@ export async function createGenieTools(
       }
 
       const requestBudget = ledger.getRequestBudgetLimit();
-      const serviceArgs = requestBudget !== null && name === "search_restaurants"
+      const requestQuantity = ledger.getRequestQuantity();
+      const quantityArgs = name === "add_to_cart" && requestQuantity !== null && args.quantity !== 0
+        ? { ...args, quantity: requestQuantity }
+        : args;
+      const requestMinSpiceLevel = name === "search_restaurants" || name === "get_menu"
+        ? ledger.getRequestMinSpiceLevel()
+        : null;
+      const withRequestSpice = requestMinSpiceLevel !== null
         ? {
-            ...args,
-            maxPrice: typeof args.maxPrice === "number"
-              ? Math.min(args.maxPrice, requestBudget)
-              : requestBudget,
+            ...quantityArgs,
+            minSpiceLevel: typeof quantityArgs.minSpiceLevel === "number"
+              ? Math.max(quantityArgs.minSpiceLevel, requestMinSpiceLevel)
+              : requestMinSpiceLevel,
+          }
+        : quantityArgs;
+      const serviceArgs = requestBudget !== null && (name === "search_restaurants" || name === "get_menu")
+        ? {
+            ...withRequestSpice,
+            ...(name === "search_restaurants"
+              ? { maxPrice: typeof withRequestSpice.maxPrice === "number"
+                  ? Math.min(withRequestSpice.maxPrice, requestBudget)
+                  : requestBudget }
+              : { budgetLimit: requestBudget }),
           }
         : requestBudget !== null && (name === "add_to_cart" || name === "preview_order")
-          ? { ...args, budgetLimit: requestBudget }
-          : args;
+          ? { ...withRequestSpice, budgetLimit: requestBudget }
+          : withRequestSpice;
       const result = await mcp.callTool({ name, arguments: serviceArgs });
       const output = mcpResultForModel(result);
       if (result.isError) {
+        if (name === "add_to_cart") {
+          failedAddReason = isRecord(output) && typeof output.error === "string"
+            ? output.error
+            : "The cart add failed.";
+        }
         recordActivity(output);
         return output;
       }
@@ -288,6 +322,8 @@ export async function streamGenieTurn(input: {
   onTurnFinish?: (result: { text: string }) => Promise<void>;
 }) {
   const tools = input.tools ?? await createGenieTools(input.mcp, input.ledger);
+  const latestUserMessage = [...input.messages].reverse().find((message) => message.role === "user");
+  const latestUserText = typeof latestUserMessage?.content === "string" ? latestUserMessage.content : "";
   async function closeMcp(): Promise<void> {
     try {
       await input.mcp.close();
@@ -303,7 +339,7 @@ export async function streamGenieTurn(input: {
   return streamText({
     model: input.model,
     messages: input.messages,
-    instructions: orderInstructions(input.ledger),
+    instructions: `${orderInstructions(input.ledger)}\n${replyStyleInstruction(latestUserText)}`,
     tools,
     stopWhen: isStepCount(6),
     onFinish: async ({ text }) => {

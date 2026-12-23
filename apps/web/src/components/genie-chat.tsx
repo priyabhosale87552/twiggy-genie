@@ -5,7 +5,7 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfilePanel } from "@/components/profile-panel";
-import { isExplicitOrderApproval } from "@/lib/order-approval-text";
+import { isExplicitOrderApproval, isExplicitOrderRefusal } from "@/lib/order-approval-text";
 import {
   getChatViewState,
   getToolActivity,
@@ -97,7 +97,7 @@ function uiMessagesForHistory(messages: PersistedChatMessage[]): UIMessage[] {
     role: message.role,
     parts: [
       ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
-      ...message.toolActivity.map((activity) => ({
+      ...message.toolActivity.filter((activity) => activity.name !== "dish_choices").map((activity) => ({
         type: "dynamic-tool" as const,
         toolName: activity.name,
         toolCallId: activity.callId,
@@ -471,6 +471,19 @@ function ChatConversation({
       }
 
       if (
+        typeof result === "object" &&
+        result !== null &&
+        "status" in result &&
+        result.status === "declined"
+      ) {
+        setDismissedPreviewId(viewState.preview?.confirmationId ?? null);
+        setSecondApprovalPending(false);
+        setApprovalNotice("Okay, I won't place the order.");
+        if ("historySaved" in result && result.historySaved !== false) await reloadHistory();
+        return;
+      }
+
+      if (
         typeof result !== "object" ||
         result === null ||
         !("status" in result) ||
@@ -517,7 +530,9 @@ function ChatConversation({
     const text = input.trim();
     if (text && !isBusy && !placingOrder && !historyLoading) {
       setInput("");
-      if (isExplicitOrderApproval(text)) {
+      if (isExplicitOrderRefusal(text) && visiblePreview) {
+        void confirmOrder(text);
+      } else if (isExplicitOrderApproval(text)) {
         void confirmOrder(text);
       } else {
         sendUserMessage(text);

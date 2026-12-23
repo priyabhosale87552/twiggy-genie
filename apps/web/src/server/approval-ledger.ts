@@ -19,6 +19,30 @@ export class ApprovalLedger {
   private placementInProgress = false;
   private clarificationAsked = false;
   private requestBudgetLimit: number | null = null;
+  private requestQuantity: number | null = null;
+  private requestMinSpiceLevel: number | null = null;
+
+  setRequestMinSpiceLevel(level: number | null): void {
+    if (level !== null && (!Number.isInteger(level) || level < 0 || level > 5)) {
+      throw new RangeError("Request minimum spice level must be between 0 and 5.");
+    }
+    this.requestMinSpiceLevel = level;
+  }
+
+  getRequestMinSpiceLevel(): number | null {
+    return this.requestMinSpiceLevel;
+  }
+
+  setRequestQuantity(quantity: number | null): void {
+    if (quantity !== null && (!Number.isSafeInteger(quantity) || quantity < 1)) {
+      throw new RangeError("Request quantity must be a positive integer.");
+    }
+    this.requestQuantity = quantity;
+  }
+
+  getRequestQuantity(): number | null {
+    return this.requestQuantity;
+  }
 
   setRequestBudgetLimit(limit: number): void {
     if (!Number.isSafeInteger(limit) || limit < 0) {

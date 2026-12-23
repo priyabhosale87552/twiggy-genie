@@ -79,6 +79,17 @@ describe("direct order confirmation", () => {
     expect(mcp.callTool).not.toHaveBeenCalled();
   });
 
+  it("treats a clear Hinglish refusal as no and voids the preview", async () => {
+    const ledger = createLedger();
+    const mcp = createMcp();
+
+    await expect(confirmPendingOrder(ledger, mcp, "nahi rehne do"))
+      .resolves.toEqual({ status: "declined" });
+    expect(ledger.getPendingPreview()).toBeNull();
+    expect(await confirmPendingOrder(ledger, mcp, "haan")).toMatchObject({ status: "rejected" });
+    expect(mcp.callTool).not.toHaveBeenCalled();
+  });
+
   it("requires a second approval for orders above 2000", async () => {
     const ledger = createLedger(2501);
     const mcp = createMcp();

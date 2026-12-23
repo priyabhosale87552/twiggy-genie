@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractBudgetLimit, historicalBudgetLimit } from "./request-budget";
+import { extractBudgetLimit, extractMinimumSpiceLevel, historicalBudgetLimit } from "./request-budget";
 
 describe("request budget extraction", () => {
   it.each([
@@ -10,6 +10,10 @@ describe("request budget extraction", () => {
     ["limit is ₹450", 450],
     ["₹2,00,000", 200000],
     ["max 450", 450],
+    ["mujhe paneer chahiye, 300 se kam", 300],
+    ["300 se kam", 300],
+    ["300 tak", 300],
+    ["300 ke andar", 300],
   ])("extracts an explicit total limit from %s", (text, expected) => {
     expect(extractBudgetLimit(text)).toBe(expected);
   });
@@ -41,4 +45,16 @@ describe("request budget extraction", () => {
       { role: "user", content: "Actually, under 150." },
     ])).toBe(150);
   });
+});
+
+describe("request spice extraction", () => {
+  it.each(["something spicy", "mujhe teekha veg chahiye", "tikha please"]) (
+    "requires a spicy catalog result for %s",
+    (text) => expect(extractMinimumSpiceLevel(text)).toBe(3),
+  );
+
+  it.each(["not spicy", "less spicy", "mild food", "kuch accha"]) (
+    "does not impose a minimum spice level for %s",
+    (text) => expect(extractMinimumSpiceLevel(text)).toBeUndefined(),
+  );
 });

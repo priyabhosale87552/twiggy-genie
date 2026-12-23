@@ -10,12 +10,23 @@ describe("food request clarification gate", () => {
       .toBe("What kind of food or dish are you in the mood for?");
     expect(clarificationForFoodRequest("something nice", [], true))
       .toBe("Please name a dish, cuisine, restaurant, or specific food goal before I search.");
+    expect(clarificationForFoodRequest("kuch accha", [], false))
+      .toBe("What kind of food or dish are you in the mood for?");
+    expect(clarificationForFoodRequest("kuch bhi", [], false))
+      .toBe("What kind of food or dish are you in the mood for?");
   });
 
   it("allows concrete goals and contextual quantity changes", () => {
     expect(clarificationForFoodRequest("order laddu", [], false)).toBeNull();
     expect(clarificationForFoodRequest("jalebi", [], false)).toBeNull();
     expect(clarificationForFoodRequest("pizza", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("mujhe paneer chahiye, 300 se kam", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("mujhe kuch spicy veg chahiye, 300 se kam", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("something spicy and veg under 300", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("kuch Jain chahiye", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("Chinese", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("dinner", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("300 tak", [], false)).toBeNull();
     expect(clarificationForFoodRequest(
       "order something spicy under 300, no peanuts",
       [],
@@ -33,12 +44,20 @@ describe("food request clarification gate", () => {
     )).toBeNull();
   });
 
+  it.each(["something nice", "kuch accha", "kuch bhi", "order"])(
+    "still asks once for a request with no concrete food goal: %s",
+    (message) => {
+      expect(clarificationForFoodRequest(message, [], false))
+        .toBe("What kind of food or dish are you in the mood for?");
+    },
+  );
+
   it("asks when a contextual follow-up has no concrete prior request", () => {
     expect(clarificationForFoodRequest("make it two", [], false))
       .toBe("What kind of food or dish are you in the mood for?");
   });
 
-  it.each(["regular", "D2213", "the cheaper one", "make it two"])(
+  it.each(["regular", "D2213", "the cheaper one", "make it two", "haan kar do", "nahi rehne do"])(
     "treats %s as an answer to an assistant offer in history",
     (reply) => {
       expect(clarificationForFoodRequest(reply, [

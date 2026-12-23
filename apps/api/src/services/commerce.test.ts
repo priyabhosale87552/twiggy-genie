@@ -183,7 +183,7 @@ function makeStore(): MemoryCommerceStore {
 
 function makeServices(store: CommerceStore = makeStore()) {
   return createCommerceServices(store, {
-    cityCenters: { Bengaluru: bengaluruCenter },
+    cityCenters: { Bengaluru: bengaluruCenter, Pune: bengaluruCenter },
     now: () => new Date("2026-12-21T12:00:00Z"),
   });
 }
@@ -207,6 +207,56 @@ describe("commerce services", () => {
       eta_minutes: 10,
     });
     expect(results.restaurants[0]).not.toHaveProperty("description");
+  });
+
+  it("uses the same eligibility rules for Pune search, menus, suggestions, and add-to-cart", async () => {
+    const store = makeStore();
+    store.profiles.set("user-a", { city: "Pune", diet: "veg", allergens: ["peanut"] });
+    store.restaurants = [
+      makeRestaurant("R001", { city: "Pune", name: "Pune North" }),
+      makeRestaurant("R002", { city: "Pune", name: "Pune East" }),
+      makeRestaurant("R003", { city: "Pune", is_open: false, name: "Closed Pune" }),
+    ];
+    store.dishes = [
+      makeDish("D1001", "R001", { name: "Spicy Veg Dish", spice_level: 4, price: 280 }),
+      makeDish("D1002", "R001", { name: "Peanut Dish", spice_level: 4, allergens: ["peanut"] }),
+      makeDish("D1003", "R001", { name: "Mild Veg Dish", spice_level: 2 }),
+      makeDish("D1004", "R001", { name: "Over Budget Dish", spice_level: 4, price: 301 }),
+      makeDish("D1005", "R002", { name: "Other Safe Dish", spice_level: 3, price: 250 }),
+      makeDish("D1006", "R003", { name: "Closed Dish", spice_level: 5, price: 200 }),
+    ];
+    const services = makeServices(store);
+    const listed = await services.searchRestaurants("user-a", {
+      dishName: "Spicy Veg Dish", veg: true, maxPrice: 300, minSpiceLevel: 3,
+    });
+    const menu = await services.getMenu("user-a", "R001", { budgetLimit: 300, minSpiceLevel: 3 });
+    const suggestions = await services.searchRestaurants("user-a", {
+      dishName: "unlisted spicy dish", maxPrice: 300, minSpiceLevel: 3,
+    });
+    const optionIds = [
+      ...listed.matchingDishes.map((dish) => dish.dishId),
+      ...menu.dishes.map((dish) => dish.id),
+      ...suggestions.suggestions.map((dish) => dish.dishId),
+    ];
+    expect(optionIds).toEqual(expect.arrayContaining(["D1001", "D1005"]));
+    expect(menu.dishes.map((dish) => dish.id)).toEqual(["D1001"]);
+    expect(listed.matchingDishes.every((dish) => dish.price <= 300 && dish.spiceLevel >= 3)).toBe(true);
+    expect(suggestions.suggestions.every((dish) => dish.price <= 300 && dish.spiceLevel >= 3)).toBe(true);
+    for (const dishId of [...new Set(optionIds)]) {
+      await expect(services.setCartQuantity("user-a", undefined, dishId, 1, 300))
+        .resolves.toMatchObject({ items: [expect.objectContaining({ dishId })] });
+      await services.setCartQuantity("user-a", undefined, dishId, 0);
+    }
+    expect(listed.restaurants.map((restaurant) => restaurant.id)).toEqual(["R001"]);
+  });
+
+  it("filters out dishes below the requested minimum spice level", async () => {
+    const result = await makeServices().searchRestaurants("user-a", {
+      minSpiceLevel: 3,
+    });
+    expect(result.restaurants).toEqual([]);
+    expect(result.matchingDishes).toEqual([]);
+    expect(result.suggestions).toEqual([]);
   });
 
   it("searches safe local menus by requested dish name", async () => {
@@ -238,6 +288,12 @@ describe("commerce services", () => {
     ["kadhai paneer", "Kadai Paneer"],
     ["karahi paneer", "Kadai Paneer"],
     ["paneer biriyani", "Paneer Biryani"],
+    ["dosai", "Dosa"],
+    ["idly", "Idli"],
+    ["jilebi", "Jalebi"],
+    ["laddoo", "Laddu"],
+    ["chana bhatura", "Chole Bhature"],
+    ["gol gappe", "Pani Puri"],
   ])("normalizes dish spelling variants: %s", async (query, dishName) => {
     const store = makeStore();
     store.dishes = [makeDish("D1001", "R001", { name: dishName })];
@@ -314,6 +370,22 @@ describe("commerce services", () => {
     expect(result.dishSearchStatus).toBe("no_match");
     expect(result.suggestions.map((dish) => dish.name)).toEqual(["Gulab Jamun"]);
     expect(result.suggestions.some((dish) => dish.name === "Kaju Katli" || dish.name === "Rasmalai")).toBe(false);
+  });
+
+  it("treats the Hinglish sweet query kaju as a dish term but keeps stored tree-nut safety authoritative", async () => {
+    const store = makeStore();
+    store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["tree_nut"] });
+    store.dishes = [
+      makeDish("D2201", "R001", { name: "Kaju Katli", allergens: ["tree_nut"] }),
+      makeDish("D2202", "R001", { name: "Badam Halwa", allergens: ["tree_nut"] }),
+      makeDish("D2203", "R001", { name: "Gulab Jamun" }),
+    ];
+
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: "kaju katli" });
+
+    expect(result.dishSearchStatus).toBe("no_match");
+    expect(result.suggestions.map((dish) => dish.name)).toEqual(["Gulab Jamun"]);
+    expect(result.suggestions.map((dish) => dish.name)).not.toContain("Badam Halwa");
   });
 
   it("returns only safe dishes from an open restaurant and never returns descriptions", async () => {

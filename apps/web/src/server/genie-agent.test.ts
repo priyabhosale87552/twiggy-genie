@@ -277,6 +277,63 @@ describe("order approval enforcement with a fake model", () => {
     });
   });
 
+  it("applies the stated budget to dish search results in code", async () => {
+    const ledger = new ApprovalLedger();
+    ledger.setRequestBudgetLimit(300);
+    const mcp = createMcpClient();
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({
+      doStream: [
+        toolCallStream("search_restaurants", { dishName: "paneer" }),
+        textStream("Here are safe options."),
+      ],
+    });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "mujhe paneer chahiye, 300 se kam" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledWith({
+      name: "search_restaurants",
+      arguments: { dishName: "paneer", maxPrice: 300 },
+    });
+  });
+
+  it.each([["do idli", 2], ["teen samosa", 3], ["2 dosa", 2]] as const)(
+    "enforces the count in %s when adding to cart",
+    async (text, quantity) => {
+      const ledger = new ApprovalLedger();
+      ledger.setRequestQuantity(quantity);
+      const mcp = createMcpClient();
+      const tools = await createGenieTools(mcp, ledger);
+      const model = new MockLanguageModelV4({
+        doStream: [
+          toolCallStream("add_to_cart", { dishId: "D0001", quantity: 1 }),
+          textStream("Added the dish."),
+        ],
+      });
+
+      const result = await streamGenieTurn({
+        model,
+        messages: [{ role: "user", content: text }],
+        mcp,
+        ledger,
+        tools,
+      });
+      await result.steps;
+
+      expect(mcp.callTool).toHaveBeenCalledWith({
+        name: "add_to_cart",
+        arguments: { dishId: "D0001", quantity },
+      });
+    },
+  );
+
   it("rejects placing an order in the same message as its preview", async () => {
     const ledger = new ApprovalLedger();
     ledger.beginUserMessage("Show me the total.");

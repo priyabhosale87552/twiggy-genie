@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   searchInput: {} as unknown,
   searchOutput: undefined as unknown,
   recordTool: undefined as undefined | ((activity: unknown) => void),
+  storedMessages: [] as unknown[],
+  toolCalls: [] as Array<{ name: string; arguments: Record<string, unknown> }>,
+  toolResult: undefined as unknown,
 }));
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "test-token" }) }) }));
@@ -14,16 +17,26 @@ vi.mock("../../../server/genie-model", () => ({
   createGenieLanguageModel: () => ({}),
 }));
 vi.mock("../../../server/chat-storage", () => ({
-  loadPersistedChat: async () => ({ chat: { requestBudgetLimit: null }, messages: [] }),
+  loadPersistedChat: async () => ({ chat: { requestBudgetLimit: null }, messages: mocks.storedMessages }),
   saveUserChatMessage: async (_url: string, _token: string, _chat: string, content: string) => ({ content, requestBudgetLimit: null }),
   saveAssistantChatMessage: async (...args: unknown[]) => { mocks.savedAssistant(...args); return {}; },
 }));
 vi.mock("../../../server/approval-ledger", () => ({
-  getApprovalLedger: () => ({ setRequestBudgetLimit() {}, beginUserMessage() {}, hasAskedClarification: () => false }),
+  getApprovalLedger: () => ({
+    setRequestBudgetLimit() {}, setRequestQuantity() {}, setRequestMinSpiceLevel() {}, beginUserMessage() {},
+    hasAskedClarification: () => false, getRequestQuantity: () => null, getRequestBudgetLimit: () => null,
+    recordCartChange() {},
+  }),
 }));
 vi.mock("../../../server/mcp-client", () => ({
   createAuthenticatedMcpClient: () => ({
-    client: { connect: async () => {}, close: async () => {}, listTools: async () => ({ tools: [] }), callTool: async () => ({}) },
+    client: {
+      connect: async () => {}, close: async () => {}, listTools: async () => ({ tools: [] }),
+      callTool: async (input: { name: string; arguments: Record<string, unknown> }) => {
+        mocks.toolCalls.push(input);
+        return mocks.toolResult ?? { structuredContent: { cart: { total: 120 } }, content: [] };
+      },
+    },
     transport: {},
   }),
 }));
@@ -56,6 +69,9 @@ describe("chat route dish claim safety", () => {
     mocks.streamedText = "Kadai Paneer (Regular) is a huge serving.";
     mocks.searchInput = {};
     mocks.searchOutput = undefined;
+    mocks.storedMessages = [];
+    mocks.toolCalls = [];
+    mocks.toolResult = undefined;
   });
 
   it("replaces unsupported variant claims in the real chat route response", async () => {
@@ -145,5 +161,54 @@ describe("chat route dish claim safety", () => {
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
       expect.stringContaining("Gulab Jamun — ₹100, 20 min ETA"), expect.any(Array),
     );
+  });
+
+  it("maps a numeric reply to the persisted dish id and restaurant in code", async () => {
+    mocks.storedMessages = [{
+      role: "assistant",
+      content: "Choose a dish by number.",
+      toolActivity: [{
+        callId: "11111111-1111-4111-8111-111111111111",
+        name: "dish_choices",
+        input: {},
+        output: { choices: [{
+          position: 15, dishId: "D1515", restaurantId: "R15", restaurantName: "Fifteen Cafe",
+          name: "Spicy Dal", price: 280, spiceLevel: 4,
+        }] },
+      }],
+    }];
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "15" }),
+    }));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(mocks.toolCalls[0]).toMatchObject({
+      name: "add_to_cart",
+      arguments: { dishId: "D1515", restaurantId: "R15", quantity: 1 },
+    });
+    expect(body).toContain("Added Spicy Dal x1");
+  });
+
+  it("reports the add tool's real failure and never searches for another dish", async () => {
+    mocks.storedMessages = [{
+      role: "assistant", content: "Choose a dish by number.", toolActivity: [{
+        callId: "11111111-1111-4111-8111-111111111111", name: "dish_choices", input: {},
+        output: { choices: [{
+          position: 15, dishId: "D1515", restaurantId: "R15", restaurantName: "Fifteen Cafe",
+          name: "Spicy Dal", price: 280,
+        }] },
+      }],
+    }];
+    mocks.toolResult = { isError: true, content: [{ type: "text", text: "Restaurant is unavailable for this user." }] };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "15" }),
+    }));
+    const body = await response.text();
+
+    expect(body).toContain("I couldn't add Spicy Dal: Restaurant is unavailable for this user.");
+    expect(mocks.toolCalls.map((call) => call.name)).toEqual(["add_to_cart"]);
   });
 });

@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { GenieMcpClient, ServerToolActivity } from "./genie-agent";
 import { ApprovalLedger } from "./approval-ledger.js";
+import { isExplicitOrderRefusal } from "../lib/order-approval-text";
 
 export type DirectOrderConfirmationResult =
   | { status: "placed"; orderId: string; orderStatus: string }
   | { status: "awaiting-second-approval" }
+  | { status: "declined" }
   | { status: "rejected"; reason: string; cancelled: boolean };
 
 const cartResultSchema = z.object({
@@ -134,6 +136,10 @@ export async function confirmPendingOrder(
   message: string,
   source: "typed" | "button" = "typed",
 ): Promise<DirectOrderConfirmationResult> {
+  if (isExplicitOrderRefusal(message)) {
+    ledger.recordCartChange();
+    return { status: "declined" };
+  }
   const approval = ledger.approveDirectPlacement(message, source);
   if (approval.status !== "ready") {
     if (approval.status === "awaiting-second-approval") {

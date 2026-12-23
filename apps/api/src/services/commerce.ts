@@ -89,6 +89,7 @@ export interface SearchFilters {
   maxPrice?: number;
   minRating?: number;
   maxSpiceLevel?: number;
+  minSpiceLevel?: number;
   maxEtaMinutes?: number;
   deliveryLocation?: Coordinates;
 }
@@ -117,6 +118,7 @@ export interface DishSearchMatch {
   cuisine: string;
   price: number;
   etaMinutes: number;
+  spiceLevel: number;
   matchType: "exact" | "near";
 }
 
@@ -137,7 +139,7 @@ export interface RestaurantSearchResponse {
 type DishFamily = "dessert" | "biryani" | "dosa" | "paneer_curry" | "chaat" | "rice" | "noodles" | "pizza";
 
 const familyRequestTerms: Readonly<Record<DishFamily, readonly string[]>> = {
-  dessert: ["sweet", "dessert", "laddu", "ladoo", "jalebi", "gulab jamun", "rasmalai", "fruit custard", "brownie", "chikki", "kheer", "ice cream"],
+  dessert: ["sweet", "dessert", "laddu", "ladoo", "jalebi", "gulab jamun", "rasmalai", "fruit custard", "brownie", "chikki", "kheer", "ice cream", "kaju", "badam", "halwa"],
   biryani: ["biryani"],
   dosa: ["dosa"],
   paneer_curry: ["paneer curry", "paneer", "kadai paneer", "kadhai paneer", "karahi paneer", "paneer masala", "paneer butter"],
@@ -248,11 +250,24 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     return profile;
   }
 
-  function isSafeDish(profile: UserProfile, dish: DishRecord): boolean {
-    return (
-      isDietSafe(profile.diet, dish) &&
-      areAllergensSafe(dish.allergens, profile.allergens)
-    );
+  function dishEligibilityFailure(
+    profile: UserProfile,
+    restaurant: RestaurantRecord | null,
+    dish: DishRecord,
+    budgetLimit?: number,
+    cartRestaurantId?: string,
+  ): "restaurant_unavailable" | "unsafe_dish" | "over_budget" | "cart_restaurant_mismatch" | null {
+    if (
+      !restaurant ||
+      restaurant.city !== profile.city ||
+      !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, openStatusOptions())
+    ) return "restaurant_unavailable";
+    if (!isDietSafe(profile.diet, dish) || !areAllergensSafe(dish.allergens, profile.allergens)) {
+      return "unsafe_dish";
+    }
+    if (budgetLimit !== undefined && dish.price > budgetLimit) return "over_budget";
+    if (cartRestaurantId && cartRestaurantId !== restaurant.id) return "cart_restaurant_mismatch";
+    return null;
   }
 
   function toMenuDish(dish: DishRecord): MenuDish {
@@ -341,6 +356,14 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     ) {
       throw new RangeError("maxSpiceLevel must be between 0 and 5.");
     }
+    if (
+      filters.minSpiceLevel !== undefined &&
+      (!Number.isInteger(filters.minSpiceLevel) ||
+        filters.minSpiceLevel < 0 ||
+        filters.minSpiceLevel > 5)
+    ) {
+      throw new RangeError("minSpiceLevel must be between 0 and 5.");
+    }
   }
 
   async function searchRestaurants(
@@ -378,16 +401,18 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     }
 
     const dishes = await store.listDishes(restaurants.map((restaurant) => restaurant.id));
+    const cartRestaurantId = (await store.getCart(userId))?.items[0]?.restaurantId;
     const restaurantById = new Map(restaurants.map((restaurant) => [restaurant.id, restaurant]));
     const candidates = dishes.flatMap((dish) => {
       const restaurant = restaurantById.get(dish.restaurant_id);
       if (
         !restaurant ||
-        !isSafeDish(profile, dish) ||
+        dishEligibilityFailure(profile, restaurant, dish, filters.maxPrice, cartRestaurantId) !== null ||
         (filters.veg === true && dish.veg_type !== "veg") ||
         (filters.minPrice !== undefined && dish.price < filters.minPrice) ||
         (filters.maxPrice !== undefined && dish.price > filters.maxPrice) ||
-        (filters.maxSpiceLevel !== undefined && dish.spice_level > filters.maxSpiceLevel)
+        (filters.maxSpiceLevel !== undefined && dish.spice_level > filters.maxSpiceLevel) ||
+        (filters.minSpiceLevel !== undefined && dish.spice_level < filters.minSpiceLevel)
       ) {
         return [];
       }
@@ -450,6 +475,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
           cuisine: restaurant.cuisine,
           price: dish.price,
           etaMinutes,
+          spiceLevel: dish.spice_level,
           matchType: "exact",
         })),
         suggestions: [],
@@ -475,6 +501,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         cuisine: restaurant.cuisine,
         price: dish.price,
         etaMinutes,
+        spiceLevel: dish.spice_level,
         editDistance: dishNameEditDistance(requestedDishName, dish.name),
         nearMatch: dishNameMatchDistance(requestedDishName, dish.name) !== null,
       }))
@@ -495,6 +522,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         cuisine: restaurant.cuisine,
         price: dish.price,
         etaMinutes,
+        spiceLevel: dish.spice_level,
         matchType: "near",
       })),
       suggestions,
@@ -510,7 +538,11 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     };
   }
 
-  async function getMenu(userId: string, restaurantId: string): Promise<MenuResult> {
+  async function getMenu(
+    userId: string,
+    restaurantId: string,
+    filters: { budgetLimit?: number; minSpiceLevel?: number } = {},
+  ): Promise<MenuResult> {
     const profile = await loadProfile(userId);
     const restaurant = await store.getRestaurant(restaurantId);
     const statusOptions = openStatusOptions();
@@ -523,6 +555,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     }
 
     const dishes = await store.listDishes([restaurant.id]);
+    const cartRestaurantId = (await store.getCart(userId))?.items[0]?.restaurantId;
     return {
       restaurant: {
         id: restaurant.id,
@@ -535,7 +568,9 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         price_band: restaurant.price_band,
       },
       dishes: dishes
-        .filter((dish) => dish.restaurant_id === restaurant.id && isSafeDish(profile, dish))
+        .filter((dish) => dish.restaurant_id === restaurant.id &&
+          dishEligibilityFailure(profile, restaurant, dish, filters.budgetLimit, cartRestaurantId) === null &&
+          (filters.minSpiceLevel === undefined || dish.spice_level >= filters.minSpiceLevel))
         .map(toMenuDish),
     };
   }
@@ -572,22 +607,28 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         throw new RestaurantUnavailableError();
       }
       const restaurant = await store.getRestaurant(resolvedRestaurantId);
-      const statusOptions = openStatusOptions();
-      if (
-        !restaurant ||
-        restaurant.city !== profile.city ||
-        !isRestaurantOpen(restaurant.is_open, restaurant.open_hours, statusOptions)
-      ) {
+      const currentCart = await store.getCart(userId);
+      const eligibility = dishEligibilityFailure(
+        profile,
+        restaurant,
+        dish,
+        budgetLimit ?? undefined,
+        currentCart?.items[0]?.restaurantId,
+      );
+      if (eligibility === "restaurant_unavailable") {
         throw new RestaurantUnavailableError();
       }
-      if (!isSafeDish(profile, dish)) {
+      if (eligibility === "unsafe_dish") {
         throw new UnsafeDishError();
       }
-
-      const currentCart = await store.getCart(userId);
-      if (currentCart?.items.some((item) => item.restaurantId !== restaurant.id)) {
+      if (eligibility === "over_budget" && budgetLimit !== null) {
+        throw new OrderBudgetExceededError(budgetLimit);
+      }
+      if (eligibility === "cart_restaurant_mismatch") {
         throw new CartRestaurantMismatchError();
       }
+      if (!restaurant) throw new RestaurantUnavailableError();
+
     }
 
     if (!resolvedRestaurantId) {

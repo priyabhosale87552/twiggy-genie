@@ -153,6 +153,18 @@ describe("authentication services", () => {
       .rejects.toBeInstanceOf(InvalidInputError);
   });
 
+  it("stores Hinglish allergen names as canonical profile allergens", async () => {
+    const { auth } = makeAuthFixture();
+    const token = await auth.createEvalToken({
+      city: "Bengaluru", diet: "veg", budget: 500,
+      allergens: ["mungfali", "doodh", "ande", "kaju", "badam"],
+    });
+    const userId = await auth.getUserIdFromBearerToken(`Bearer ${token.token}`);
+    await expect(auth.getProfile(userId)).resolves.toMatchObject({
+      allergens: ["peanut", "dairy", "egg", "tree_nut"],
+    });
+  });
+
   it("creates a fresh eval user per call with exactly the requested profile", async () => {
     const { auth, store } = makeAuthFixture();
     const first = await auth.createEvalToken(evalProfile);

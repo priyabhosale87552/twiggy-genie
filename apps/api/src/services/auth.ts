@@ -111,6 +111,13 @@ const allergens = new Set([
   "soy",
   "tree_nut",
 ]);
+const allergenAliases: Readonly<Record<string, string>> = {
+  mungfali: "peanut",
+  doodh: "dairy",
+  ande: "egg",
+  kaju: "tree_nut",
+  badam: "tree_nut",
+};
 const cities = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const allowedProfileFields = new Set(["address", "city", "diet", "allergens", "budget"]);
 const defaultTokenTtlMs = 24 * 60 * 60 * 1000;
@@ -175,10 +182,11 @@ function normalizeAllergens(value: unknown): string[] {
       throw new InvalidInputError("allergens must be a list of supported allergens.");
     }
     const item = allergen.trim().toLowerCase();
-    if (!allergens.has(item)) {
+    const canonical = allergenAliases[item] ?? item;
+    if (!allergens.has(canonical)) {
       throw new InvalidInputError(`Unsupported allergen: ${item || "(empty)"}.`);
     }
-    return item;
+    return canonical;
   });
   return [...new Set(normalized)];
 }

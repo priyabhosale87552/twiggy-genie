@@ -44,6 +44,7 @@ const restaurantSearchQuery = z.object({
   minRating: queryNumber.pipe(z.number().min(0).max(5)).optional(),
   maxEta: queryNumber.optional(),
   spice: queryNumber.pipe(z.number().int().min(0).max(5)).optional(),
+  minSpice: queryNumber.pipe(z.number().int().min(0).max(5)).optional(),
   dish: z.string().trim().min(1).max(100).optional(),
 }).strict();
 const cartItemInput = z.object({
@@ -140,6 +141,7 @@ export function createCommerceRouter(
         ...(query.minRating === undefined ? {} : { minRating: query.minRating }),
         ...(query.maxEta === undefined ? {} : { maxEtaMinutes: query.maxEta }),
         ...(query.spice === undefined ? {} : { maxSpiceLevel: query.spice }),
+        ...(query.minSpice === undefined ? {} : { minSpiceLevel: query.minSpice }),
         ...(query.dish === undefined ? {} : { dishName: query.dish }),
       }));
     } catch (error) { sendServiceError(error, response); }
