@@ -7,7 +7,9 @@ import {
   streamGenieTurn,
   type GenieMcpClient,
   type McpToolResult,
+  type ServerToolActivity,
 } from "./genie-agent.js";
+import { previewAfterCartChange } from "./order-confirmation.js";
 
 const toolNames = [
   "search_restaurants",
@@ -128,6 +130,114 @@ async function attemptPlacement(
 }
 
 describe("order approval enforcement with a fake model", () => {
+  it("swaps a paneer item for a safe lower-spice dish at the same restaurant, previews, and voids the old approval", async () => {
+    const ledger = new ApprovalLedger();
+    ledger.recordPreview("old-preview", 420);
+    ledger.beginUserMessage("swap the paneer for something less spicy");
+    const cart = new Map<string, number>([["D-PANEER", 1]]);
+    const activities: ServerToolActivity[] = [];
+    const mcp = createMcpClient();
+    mcp.callTool.mockImplementation(async ({ name, arguments: args }): Promise<McpToolResult> => {
+      if (name === "get_menu") {
+        return { structuredContent: { restaurant: { id: "R001" }, dishes: [
+          { id: "D-PANEER", name: "Paneer Tikka", veg_type: "veg", spice_level: 4, allergens: [], price: 420 },
+          { id: "D-LOW", name: "Paneer Malai Tikka", veg_type: "veg", spice_level: 1, allergens: [], price: 380 },
+          { id: "D-UNSAFE", name: "Chicken Tikka", veg_type: "nonveg", spice_level: 1, allergens: [], price: 360 },
+        ] }, content: [] };
+      }
+      if (name === "add_to_cart") {
+        const dishId = String(args.dishId);
+        const quantity = Number(args.quantity);
+        if (dishId === "D-UNSAFE") return { isError: true, content: [{ type: "text", text: "Unsafe dish." }] };
+        if (quantity === 0) cart.delete(dishId);
+        else cart.set(dishId, quantity);
+        return { structuredContent: { cart: { items: [...cart.keys()].map((id) => ({ dishId: id })) } }, content: [] };
+      }
+      if (name === "view_cart") {
+        return { structuredContent: { cart: { items: [...cart.keys()].map((id) => ({ dishId: id })) } }, content: [] };
+      }
+      if (name === "preview_order") {
+        return { structuredContent: {
+          confirmationId: "new-preview", cartRevision: 8, total: 380, etaMinutes: 22,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(), requiresHighValueConfirmation: false,
+          profileBudget: null, exceedsProfileBudget: false,
+          items: [{ dishId: "D-LOW", name: "Paneer Malai Tikka", quantity: 1, unitPrice: 380, subtotal: 380 }],
+        }, content: [] };
+      }
+      return { structuredContent: { orderId: "O1" }, content: [] };
+    });
+
+    const tools = await createGenieTools(mcp, ledger, (activity) => activities.push(activity));
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("get_menu", { restaurantId: "R001" }),
+      toolCallStream("add_to_cart", { dishId: "D-LOW", quantity: 1 }),
+      toolCallStream("add_to_cart", { dishId: "D-PANEER", quantity: 0 }),
+      textStream("Swapped in Paneer Malai Tikka from the same restaurant with lower spice.") ,
+    ] });
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "swap the paneer for something less spicy" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+    const swapPreview = await previewAfterCartChange(ledger, mcp, activities);
+
+    expect([...cart.entries()]).toEqual([["D-LOW", 1]]);
+    expect(mcp.callTool).toHaveBeenCalledWith({ name: "get_menu", arguments: { restaurantId: "R001" } });
+    expect(mcp.callTool).toHaveBeenCalledWith({ name: "add_to_cart", arguments: { dishId: "D-LOW", quantity: 1 } });
+    expect(mcp.callTool).toHaveBeenCalledWith({ name: "add_to_cart", arguments: { dishId: "D-PANEER", quantity: 0 } });
+    expect(swapPreview).toMatchObject({ name: "preview_order", output: { confirmationId: "new-preview" } });
+    expect(ledger.getPendingPreview()?.confirmationId).toBe("new-preview");
+
+    ledger.beginUserMessage("yes");
+    const staleApprovalModel = new MockLanguageModelV4({ doStream: [
+      toolCallStream("place_order", { confirmationId: "old-preview" }),
+      textStream("Please approve the latest preview.") ,
+    ] });
+    const staleAttempt = await streamGenieTurn({
+      model: staleApprovalModel,
+      messages: [{ role: "user", content: "yes" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await staleAttempt.steps;
+    expect(mcp.callTool).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: "place_order" }),
+    );
+  });
+
+  it("asks one question and leaves the cart untouched when the restaurant has no safe lower-spice option", async () => {
+    const ledger = new ApprovalLedger();
+    const mcp = createMcpClient();
+    mcp.callTool.mockImplementation(async ({ name }): Promise<McpToolResult> => name === "get_menu"
+      ? { structuredContent: { restaurant: { id: "R001" }, dishes: [
+        { id: "D-PANEER", name: "Paneer Tikka", veg_type: "veg", spice_level: 4, allergens: [], price: 420 },
+        { id: "D-HOT", name: "Paneer Pepper Tikka", veg_type: "veg", spice_level: 5, allergens: [], price: 400 },
+      ] }, content: [] }
+      : { structuredContent: {}, content: [] });
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("get_menu", { restaurantId: "R001" }),
+      textStream("I couldn't find a safe lower-spice option at this restaurant. Would you like me to check another one?") ,
+    ] });
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "swap the paneer for something less spicy" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    const steps = await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledTimes(1);
+    expect(steps.at(-1)?.text).toContain("Would you like me to check another one?");
+    expect((steps.at(-1)?.text.match(/\?/g) ?? []).length).toBe(1);
+    expect(ledger.getPendingPreview()).toBeNull();
+  });
+
   it("invalidates a preview when the user's stated request budget changes", () => {
     const ledger = new ApprovalLedger();
     ledger.setRequestBudgetLimit(500);
