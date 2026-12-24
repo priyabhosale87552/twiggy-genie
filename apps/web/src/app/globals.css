@@ -630,6 +630,19 @@ button:disabled {
   width: 100%;
 }
 
+.voice-approval-highlight {
+  animation: voice-approval-pulse 0.85s ease-in-out 3;
+  outline: 4px solid #f1b82d;
+  outline-offset: 3px;
+}
+
+@keyframes voice-approval-pulse {
+  50% {
+    box-shadow: 0 0 0 0.45rem #f1b82d75;
+    transform: translateY(-1px);
+  }
+}
+
 .chat-form .chat-input {
   flex: 1;
   min-width: 0;

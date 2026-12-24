@@ -5,7 +5,6 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ProfilePanel } from "@/components/profile-panel";
-import { isExplicitOrderRefusal } from "@/lib/order-approval-text";
 import {
   getChatViewState,
   getToolActivity,
@@ -17,7 +16,8 @@ import {
 } from "@/lib/chat-view";
 import { formatToolTraceDetails, summarizeToolCall, toolTraceState } from "@/lib/tool-trace";
 import { preferenceMemorySchema, type PreferenceMemoryView } from "@/lib/preference-memory";
-import { hasBrowserSpeechRecognition, safeVoiceSubmission, textForSpeech, transcriptFromSpeech } from "@/lib/voice";
+import { approvalInputAction, hasBrowserSpeechRecognition, textForSpeech, transcriptFromSpeech, voiceApprovalGuidance } from "@/lib/voice";
+import { isHinglish } from "@/server/hinglish";
 import {
   parseChatHistory,
   parseChatList,
@@ -198,11 +198,17 @@ function OrderPreview({
   preview,
   disabled,
   secondApprovalPending,
+  highlighted,
+  cardRef,
+  approveButtonRef,
   onApprove,
 }: {
   preview: OrderPreviewView;
   disabled: boolean;
   secondApprovalPending: boolean;
+  highlighted: boolean;
+  cardRef: { current: HTMLElement | null };
+  approveButtonRef: { current: HTMLButtonElement | null };
   onApprove: () => void;
 }) {
   const expiry = new Date(preview.expiresAt);
@@ -211,7 +217,7 @@ function OrderPreview({
     : expiry.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
 
   return (
-    <section aria-labelledby="preview-title" className="order-preview">
+    <section aria-labelledby="preview-title" className="order-preview" ref={cardRef}>
       <div className="preview-heading">
         <div>
           <p className="eyebrow">Review before ordering</p>
@@ -245,7 +251,13 @@ function OrderPreview({
             : "Orders above ₹2,000 need a second click."}
         </p>
       )}
-      <button disabled={disabled} onClick={onApprove} type="button">
+      <button
+        className={highlighted ? "voice-approval-highlight" : undefined}
+        disabled={disabled}
+        onClick={onApprove}
+        ref={approveButtonRef}
+        type="button"
+      >
         {disabled ? "Placing order..." : "Yes, place order"}
       </button>
       <p className="preview-note">
@@ -299,6 +311,8 @@ function ChatConversation({
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "processing" | "error">("idle");
   const [voiceError, setVoiceError] = useState("");
   const [voiceDraft, setVoiceDraft] = useState(false);
+  const [voiceNeedsCart, setVoiceNeedsCart] = useState(false);
+  const [highlightApprovalButton, setHighlightApprovalButton] = useState(false);
   const [readRepliesAloud, setReadRepliesAloud] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -316,6 +330,9 @@ function ChatConversation({
   const recognitionHeardSpeech = useRef(false);
   const voiceTurnWasBusy = useRef(false);
   const lastSpokenAssistantId = useRef<string | null>(null);
+  const previewCardRef = useRef<HTMLElement | null>(null);
+  const approveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewState = useMemo(() => getChatViewState(messages), [messages]);
   const visiblePreview = viewState.preview &&
     viewState.preview.confirmationId !== dismissedPreviewId &&
@@ -335,6 +352,10 @@ function ChatConversation({
       recognitionRef.current?.stop();
       if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
     };
+  }, []);
+
+  useEffect(() => () => {
+    if (highlightTimer.current !== null) clearTimeout(highlightTimer.current);
   }, []);
 
   useEffect(() => {
@@ -437,6 +458,47 @@ function ChatConversation({
   function stopSpeaking(): void {
     if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     setIsSpeaking(false);
+  }
+
+  function speakText(text: string): void {
+    if (!readRepliesAloud || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const safeText = textForSpeech(text);
+    if (!safeText) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(safeText);
+    utterance.lang = voiceLanguage;
+    utterance.onstart = () => setIsSpeaking(true);
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => {
+      setIsSpeaking(false);
+      setVoiceStatus("error");
+      setVoiceError("Could not read that reply aloud.");
+    };
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function handleSpokenApproval(transcript: string): void {
+    const guidance = voiceApprovalGuidance(
+      transcript,
+      visiblePreview?.total ?? null,
+      isHinglish(transcript),
+    );
+    if (!guidance) return;
+    setApprovalError("");
+    setApprovalNotice(guidance.displayText);
+    setVoiceNeedsCart(guidance.needsCartOffer);
+    setVoiceStatus("idle");
+    setVoiceError("");
+    if (visiblePreview) {
+      setHighlightApprovalButton(true);
+      if (highlightTimer.current !== null) clearTimeout(highlightTimer.current);
+      highlightTimer.current = setTimeout(() => setHighlightApprovalButton(false), 3500);
+      window.requestAnimationFrame(() => {
+        previewCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        approveButtonRef.current?.focus({ preventScroll: true });
+      });
+    }
+    speakText(guidance.spokenText);
   }
 
   useEffect(() => {
@@ -556,6 +618,7 @@ function ChatConversation({
   function sendUserMessage(text: string, fromVoice = false) {
     if (!text || isBusy || placingOrder || historyLoading) return;
     setPlacedOrder(null);
+    setVoiceNeedsCart(false);
     if (fromVoice) {
       voiceTurnWasBusy.current = false;
       setVoiceStatus("processing");
@@ -687,8 +750,12 @@ function ChatConversation({
       setInput("");
       const fromVoice = voiceDraft;
       setVoiceDraft(false);
-      const safeText = safeVoiceSubmission(text);
-      if (isExplicitOrderRefusal(text) && visiblePreview) {
+      const approvalAction = approvalInputAction(text, fromVoice, Boolean(visiblePreview));
+      if (approvalAction === "spoken_approval") {
+        handleSpokenApproval(text);
+        return;
+      }
+      if (approvalAction === "cancel_preview") {
         if (fromVoice) {
           setVoiceStatus("processing");
           setVoiceError("");
@@ -696,8 +763,10 @@ function ChatConversation({
         } else {
           void confirmOrder(text);
         }
+      } else if (approvalAction === "typed_approval") {
+        void confirmOrder(text);
       } else {
-        sendUserMessage(safeText, fromVoice);
+        sendUserMessage(text, fromVoice);
       }
     }
   }
@@ -789,13 +858,21 @@ function ChatConversation({
       <div className="chat-bottom">
         {visiblePreview && (
           <OrderPreview
+            approveButtonRef={approveButtonRef}
+            cardRef={previewCardRef}
             disabled={isBusy || placingOrder || historyLoading}
+            highlighted={highlightApprovalButton}
             onApprove={() => void confirmOrder()}
             preview={visiblePreview}
             secondApprovalPending={secondApprovalPending}
           />
         )}
         {approvalNotice && <p className="preview-note" role="status">{approvalNotice}</p>}
+        {voiceNeedsCart && approvalNotice && (
+          <button className="button-secondary" onClick={onOpenAccount} type="button">
+            Show my cart
+          </button>
+        )}
         {approvalError && <p className="form-error" role="alert">{approvalError}</p>}
         {placedOrder && (
           <section aria-label="Order placed" className="order-preview" role="status">

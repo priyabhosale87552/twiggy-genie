@@ -1,4 +1,4 @@
-import { isExplicitOrderApproval } from "./order-approval-text";
+import { isExplicitOrderApproval, isExplicitOrderRefusal } from "./order-approval-text";
 
 export interface SpeechResultLike {
   0?: { transcript?: string };
@@ -26,10 +26,48 @@ export function hasBrowserSpeechRecognition(target: {
     typeof target?.webkitSpeechRecognition === "function";
 }
 
-export function safeVoiceSubmission(text: string): string {
-  return isExplicitOrderApproval(text.trim())
-    ? "Please show the order preview again."
-    : text.trim();
+export type ApprovalInputAction = "spoken_approval" | "typed_approval" | "cancel_preview" | "chat";
+
+export function approvalInputAction(
+  text: string,
+  fromVoice: boolean,
+  hasActivePreview: boolean,
+): ApprovalInputAction {
+  if (fromVoice && isExplicitOrderApproval(text.trim())) return "spoken_approval";
+  if (hasActivePreview && isExplicitOrderRefusal(text.trim())) return "cancel_preview";
+  if (isExplicitOrderApproval(text.trim())) return "typed_approval";
+  return "chat";
+}
+
+export interface VoiceApprovalGuidance {
+  displayText: string;
+  spokenText: string;
+  needsCartOffer: boolean;
+}
+
+export function voiceApprovalGuidance(
+  transcript: string,
+  previewTotal: number | null,
+  hinglish: boolean,
+): VoiceApprovalGuidance | null {
+  if (!isExplicitOrderApproval(transcript.trim())) return null;
+  if (previewTotal === null) {
+    const message = hinglish
+      ? "Abhi koi active order preview nahi hai. Main aapka cart dikha sakta hoon."
+      : "There isn't an active order preview. I can show your cart.";
+    return { displayText: message, spokenText: message, needsCartOffer: true };
+  }
+  return hinglish
+    ? {
+        displayText: "Order place karne ke liye, Yes, place order button tap karein.",
+        spokenText: `Aapka total ${previewTotal} rupaye hai. Confirm karne ke liye Yes, place order button tap karein.`,
+        needsCartOffer: false,
+      }
+    : {
+        displayText: "To place this order, tap the Yes, place order button.",
+        spokenText: `Your total is ${previewTotal} rupees. Tap Yes, place order to confirm.`,
+        needsCartOffer: false,
+      };
 }
 
 function stripIdentifiers(text: string): string {

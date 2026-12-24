@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  approvalInputAction,
   hasBrowserSpeechRecognition,
-  safeVoiceSubmission,
   textForSpeech,
   transcriptFromSpeech,
+  voiceApprovalGuidance,
 } from "./voice";
 
 describe("browser voice helpers", () => {
@@ -14,12 +15,33 @@ describe("browser voice helpers", () => {
     ] })).toBe("mujhe paneer chahiye");
   });
 
-  it("does not let a spoken approval place an order", () => {
-    expect(safeVoiceSubmission("yes")).toBe("Please show the order preview again.");
-    expect(safeVoiceSubmission("haan")).toBe("Please show the order preview again.");
-    expect(safeVoiceSubmission("Yes, place order")).toBe("Please show the order preview again.");
-    expect(safeVoiceSubmission("haan lekin nahi")).toBe("haan lekin nahi");
-    expect(safeVoiceSubmission("order paneer under 300")).toBe("order paneer under 300");
+  it("routes spoken approvals locally while typed approvals and spoken refusals retain their paths", () => {
+    for (const approval of ["yes", "haan", "place order", "confirm"]) {
+      expect(approvalInputAction(approval, true, true)).toBe("spoken_approval");
+    }
+    expect(approvalInputAction("yes", false, true)).toBe("typed_approval");
+    expect(approvalInputAction("haan lekin nahi", true, true)).toBe("cancel_preview");
+    expect(approvalInputAction("cancel", true, true)).toBe("cancel_preview");
+    expect(approvalInputAction("order paneer under 300", true, false)).toBe("chat");
+  });
+
+  it("gives local approval guidance without a model request and includes the preview total", () => {
+    expect(voiceApprovalGuidance("yes", 286, false)).toEqual({
+      displayText: "To place this order, tap the Yes, place order button.",
+      spokenText: "Your total is 286 rupees. Tap Yes, place order to confirm.",
+      needsCartOffer: false,
+    });
+    expect(voiceApprovalGuidance("haan", 286, true)).toMatchObject({
+      displayText: expect.stringContaining("button tap karein"),
+      spokenText: expect.stringContaining("286 rupaye"),
+      needsCartOffer: false,
+    });
+    expect(voiceApprovalGuidance("confirm", null, false)).toEqual({
+      displayText: "There isn't an active order preview. I can show your cart.",
+      spokenText: "There isn't an active order preview. I can show your cart.",
+      needsCartOffer: true,
+    });
+    expect(voiceApprovalGuidance("cancel", 286, false)).toBeNull();
   });
 
   it("detects browsers without speech recognition while keeping browser variants supported", () => {
