@@ -26,6 +26,14 @@ describe("explicit order approval text", () => {
     },
   );
 
+  it("recognizes Hindi approval, and never approves a Hindi sentence with negation", () => {
+    expect(isExplicitOrderApproval("हाँ कर दो")).toBe(true);
+    for (const message of ["नहीं रहने दो", "हाँ लेकिन नहीं"]) {
+      expect(isExplicitOrderRefusal(message)).toBe(true);
+      expect(isExplicitOrderApproval(message)).toBe(false);
+    }
+  });
+
   it.each(["no", "don't", "not now", "yes but no"])(
     "keeps English refusal %s from approving",
     (message) => {

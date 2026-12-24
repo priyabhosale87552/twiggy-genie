@@ -20,6 +20,10 @@ describe("browser voice helpers", () => {
       expect(approvalInputAction(approval, true, true)).toBe("spoken_approval");
     }
     expect(approvalInputAction("yes", false, true)).toBe("typed_approval");
+    expect(approvalInputAction("हाँ कर दो", false, true)).toBe("typed_approval");
+    expect(approvalInputAction("हाँ कर दो", true, true)).toBe("spoken_approval");
+    expect(approvalInputAction("नहीं रहने दो", true, true)).toBe("cancel_preview");
+    expect(approvalInputAction("हाँ लेकिन नहीं", true, true)).toBe("cancel_preview");
     expect(approvalInputAction("haan lekin nahi", true, true)).toBe("cancel_preview");
     expect(approvalInputAction("cancel", true, true)).toBe("cancel_preview");
     expect(approvalInputAction("order paneer under 300", true, false)).toBe("chat");
@@ -49,6 +53,13 @@ describe("browser voice helpers", () => {
     expect(hasBrowserSpeechRecognition({})).toBe(false);
     expect(hasBrowserSpeechRecognition({ SpeechRecognition: function SpeechRecognition() {} })).toBe(true);
     expect(hasBrowserSpeechRecognition({ webkitSpeechRecognition: function WebkitSpeechRecognition() {} })).toBe(true);
+  });
+
+  it("gives Devanagari guidance for spoken Hindi approval", () => {
+    expect(voiceApprovalGuidance("हाँ कर दो", 286, "hindi")).toMatchObject({
+      displayText: expect.stringContaining("बटन दबाएँ"),
+      spokenText: expect.stringContaining("286 रुपये"),
+    });
   });
 
   it("shortens long numbered replies and never reads IDs or tokens", () => {

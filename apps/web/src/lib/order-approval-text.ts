@@ -25,7 +25,7 @@ const explicitApprovals = new Set([
 const explicitRefusalPattern = /\b(?:no|nope|not|never|dont|don\s+t|cannot|can\s+t|stop|cancel|nahi|nahin|mat|ruko)\b|\bbaad\s+mein\b/i;
 
 function normalizeApprovalText(text: string): string {
-  return text.toLocaleLowerCase()
+  return normalizeHindiText(text).toLocaleLowerCase()
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
@@ -42,3 +42,5 @@ export function isExplicitOrderApproval(text: string): boolean {
   if (explicitRefusalPattern.test(normalized)) return false;
   return explicitApprovals.has(normalized);
 }
+import { normalizeHindiText } from "./hindi-text";
+

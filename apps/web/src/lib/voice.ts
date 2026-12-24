@@ -1,4 +1,5 @@
 import { isExplicitOrderApproval, isExplicitOrderRefusal } from "./order-approval-text";
+import { normalizeHindiText } from "./hindi-text";
 
 export interface SpeechResultLike {
   0?: { transcript?: string };
@@ -48,16 +49,26 @@ export interface VoiceApprovalGuidance {
 export function voiceApprovalGuidance(
   transcript: string,
   previewTotal: number | null,
-  hinglish: boolean,
+  style: boolean | "hindi" | "hinglish" | "english",
 ): VoiceApprovalGuidance | null {
   if (!isExplicitOrderApproval(transcript.trim())) return null;
+  const hindi = style === "hindi";
+  const hinglish = style === true || style === "hinglish";
   if (previewTotal === null) {
-    const message = hinglish
+    const message = hindi
+      ? "अभी कोई सक्रिय ऑर्डर प्रीव्यू नहीं है। क्या मैं आपका कार्ट दिखाऊँ?"
+      : hinglish
       ? "Abhi koi active order preview nahi hai. Main aapka cart dikha sakta hoon."
       : "There isn't an active order preview. I can show your cart.";
     return { displayText: message, spokenText: message, needsCartOffer: true };
   }
-  return hinglish
+  return hindi
+    ? {
+        displayText: "ऑर्डर करने के लिए Yes, place order बटन दबाएँ।",
+        spokenText: `आपका कुल ${previewTotal} रुपये है। पुष्टि करने के लिए Yes, place order बटन दबाएँ।`,
+        needsCartOffer: false,
+      }
+    : hinglish
     ? {
         displayText: "Order place karne ke liye, Yes, place order button tap karein.",
         spokenText: `Aapka total ${previewTotal} rupaye hai. Confirm karne ke liye Yes, place order button tap karein.`,

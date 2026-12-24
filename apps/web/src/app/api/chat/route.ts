@@ -32,6 +32,7 @@ import {
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "../../../server/chat-storage";
 import { parseChatRequest } from "../../../server/chat-request";
 import { preferenceMemorySchema } from "../../../lib/preference-memory";
+import { normalizeHindiText } from "../../../lib/hindi-text";
 import { dishUnavailableReply } from "../../../server/dish-search-reply";
 import { extractRequestedQuantity } from "../../../server/hinglish";
 import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../server/dish-choices";
@@ -101,6 +102,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const apiUrl = process.env.TWIGGY_API_URL ?? "http://127.0.0.1:3000";
   const { chatId, text } = parsedBody.request;
+  const normalizedText = normalizeHindiText(text);
   let preferenceMemoryLookupFailed = false;
   let close: (() => Promise<void>) | undefined;
   try {
@@ -114,7 +116,7 @@ export async function POST(request: Request): Promise<Response> {
     const budgetLimits = [
       storedChat.chat.requestBudgetLimit,
       historicalBudgetLimit(storedMessages),
-      extractBudgetLimit(text),
+      extractBudgetLimit(normalizedText),
     ].filter((limit): limit is number => limit !== null && limit !== undefined);
     const requestBudget = budgetLimits.length > 0 ? Math.min(...budgetLimits) : undefined;
     const savedUserMessage = await saveUserChatMessage(
@@ -128,8 +130,8 @@ export async function POST(request: Request): Promise<Response> {
     if (savedUserMessage.requestBudgetLimit !== null) {
       ledger.setRequestBudgetLimit(savedUserMessage.requestBudgetLimit);
     }
-    ledger.setRequestQuantity(extractRequestedQuantity(text));
-    ledger.setRequestMinSpiceLevel(extractMinimumSpiceLevel(text) ?? null);
+    ledger.setRequestQuantity(extractRequestedQuantity(normalizedText));
+    ledger.setRequestMinSpiceLevel(extractMinimumSpiceLevel(normalizedText) ?? null);
     if (storedMessages.some((message) =>
       message.role === "assistant" && message.content.includes("?")
     )) {
@@ -138,7 +140,7 @@ export async function POST(request: Request): Promise<Response> {
     ledger.beginUserMessage(text);
 
     const savedChoices = lastDishChoices(storedMessages);
-    const choiceResolution = resolveDishChoice(text, savedChoices);
+    const choiceResolution = resolveDishChoice(normalizedText, savedChoices);
     if (choiceResolution.status === "ask_again") {
       const reply = dishChoicesReply(savedChoices, "I couldn't map that to one of the listed choices. Please choose again:");
       await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
@@ -216,10 +218,10 @@ export async function POST(request: Request): Promise<Response> {
       .filter((message) => message.content.trim().length > 0)
       .map((message) =>
       message.role === "user"
-        ? { role: "user", content: message.content }
+        ? { role: "user", content: normalizeHindiText(message.content) }
         : { role: "assistant", content: message.content }
       );
-    messages.push({ role: "user", content: savedUserMessage.content });
+    messages.push({ role: "user", content: normalizedText });
 
     if (shouldLoadPreferenceMemory(text, isNewChat)) {
       try {
@@ -266,6 +268,7 @@ export async function POST(request: Request): Promise<Response> {
       ledger,
       redactionSecrets: [token],
       tools,
+      replyStyleText: text,
       onTurnFinish: async ({ text: assistantText }) => {
         try {
           const previewActivity = await previewAfterCartChange(

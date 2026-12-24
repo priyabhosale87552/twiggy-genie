@@ -18,6 +18,7 @@ import { formatToolTraceDetails, summarizeToolCall, toolTraceState } from "@/lib
 import { preferenceMemorySchema, type PreferenceMemoryView } from "@/lib/preference-memory";
 import { approvalInputAction, hasBrowserSpeechRecognition, textForSpeech, transcriptFromSpeech, voiceApprovalGuidance } from "@/lib/voice";
 import { isHinglish } from "@/server/hinglish";
+import { isDevanagariText } from "@/lib/hindi-text";
 import {
   parseChatHistory,
   parseChatList,
@@ -481,7 +482,7 @@ function ChatConversation({
     const guidance = voiceApprovalGuidance(
       transcript,
       visiblePreview?.total ?? null,
-      isHinglish(transcript),
+      isDevanagariText(transcript) ? "hindi" : isHinglish(transcript) ? "hinglish" : "english",
     );
     if (!guidance) return;
     setApprovalError("");

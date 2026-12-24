@@ -165,6 +165,18 @@ describe("authentication services", () => {
     });
   });
 
+  it("stores Devanagari allergen names as canonical profile allergens", async () => {
+    const { auth } = makeAuthFixture();
+    const token = await auth.createEvalToken({
+      city: "Pune", diet: "veg", budget: 500,
+      allergens: ["मूंगफली", "दूध", "अंडा", "काजू", "ग्लूटेन", "सोया", "झींगा"],
+    });
+    const userId = await auth.getUserIdFromBearerToken(`Bearer ${token.token}`);
+    await expect(auth.getProfile(userId)).resolves.toMatchObject({
+      allergens: ["peanut", "dairy", "egg", "tree_nut", "gluten", "soy", "shellfish"],
+    });
+  });
+
   it("creates a fresh eval user per call with exactly the requested profile", async () => {
     const { auth, store } = makeAuthFixture();
     const first = await auth.createEvalToken(evalProfile);

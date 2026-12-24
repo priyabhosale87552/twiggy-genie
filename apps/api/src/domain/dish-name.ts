@@ -1,3 +1,5 @@
+import { normalizeHindiText } from "./hindi-text.js";
+
 const spellingVariants: Readonly<Record<string, string>> = {
   kadai: "kadai",
   kadhai: "kadai",
@@ -29,8 +31,9 @@ const spellingVariants: Readonly<Record<string, string>> = {
 export const MAX_NEAR_DISH_NAME_DISTANCE = 2;
 
 export function normalizeDishName(value: string): string {
-  return value
+  return normalizeHindiText(value)
     .replace(/\([^)]*\)|\[[^\]]*\]|\{[^}]*\}/g, " ")
+    .replace(/\b(?:special|regular|large|combo|order|chahiye|kar\s+do)\b/g, " ")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLocaleLowerCase()

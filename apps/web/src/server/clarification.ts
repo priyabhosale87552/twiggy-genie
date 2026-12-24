@@ -3,6 +3,7 @@ import {
   createUIMessageStream,
   createUIMessageStreamResponse,
 } from "ai";
+import { isDevanagariText, normalizeHindiText } from "../lib/hindi-text";
 
 const foodGoalPattern = /\b(?:biryani|paneer|chicken|mutton|prawn|shrimp|fish|seafood|egg|ande|mungfali|doodh|kaju|badam|laddu|ladoo|jalebi|samosa|idly|dosai|chole|chana|khana|dosa|idli|vada|rice|noodles|pasta|pizza|burger|sandwich|wrap|curry|tikka|kebab|soup|salad|dessert|cake|ice cream|breakfast|lunch|dinner|snack|drink|food|meal|indian|chinese|italian|mexican|thai|north indian|south indian|jain)\b/i;
 const meaningfulPreferencePattern = /\b(?:spicy|spice|mild|hot|teekha|tikha|kam\s+teekha|light|healthy|veg|vegetarian|vegan|jain|eggetarian|nonveg|non[- ]veg|allergic|allergy|without|no peanuts?|no dairy|gluten[- ]free|indian|chinese|italian|mexican|thai|korean|japanese|continental|north\s+indian|south\s+indian|breakfast|brunch|lunch|dinner|snack|dessert|sweet|drink|beverage|\d+\s*(?:rupees?|rs\.?|₹)?\s*(?:under|below|less\s+than|up\s+to|upto|max(?:imum)?|se\s+kam|tak|ke\s+andar)|(?:under|below|less\s+than|up\s+to|upto|max(?:imum)?|se\s+kam|tak|ke\s+andar)\s*(?:₹|rs\.?|rupees?\s*)?\s*\d+)\b/i;
@@ -41,6 +42,9 @@ export function clarificationForFoodRequest(
   history: readonly { role: "user" | "assistant"; content: string }[],
   alreadyAsked: boolean,
 ): string | null {
+  const wasHindi = isDevanagariText(message);
+  message = normalizeHindiText(message);
+  history = history.map((entry) => ({ ...entry, content: normalizeHindiText(entry.content) }));
   if (hasConcreteFoodGoal(message)) {
     return null;
   }
@@ -58,8 +62,8 @@ export function clarificationForFoodRequest(
     return null;
   }
   return alreadyAsked
-    ? "Please name a dish, cuisine, restaurant, or specific food goal before I search."
-    : "What kind of food or dish are you in the mood for?";
+    ? wasHindi ? "खोजने से पहले कृपया किसी डिश, खाने की किस्म या खास पसंद का नाम बताएं।" : "Please name a dish, cuisine, restaurant, or specific food goal before I search."
+    : wasHindi ? "आप किस तरह का खाना या डिश लेना चाहेंगे?" : "What kind of food or dish are you in the mood for?";
 }
 
 export function clarificationStreamResponse(text: string): Response {

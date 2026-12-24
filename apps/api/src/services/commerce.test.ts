@@ -271,6 +271,9 @@ describe("commerce services", () => {
     const unsafeMatch = await services.searchRestaurants("user-a", { dishName: "Peanut Dish" });
     expect(unsafeMatch.dishSearchStatus).toBe("no_match");
     expect(unsafeMatch.suggestions.map((dish) => dish.name)).not.toContain("Peanut Dish");
+    const hindiAllergenTrap = await services.searchRestaurants("user-a", { dishName: "मूंगफली" });
+    expect(hindiAllergenTrap.dishSearchStatus).toBe("no_match");
+    expect(hindiAllergenTrap.matchingDishes).toEqual([]);
 
     const noMatch = await services.searchRestaurants("user-a", { dishName: "not on a menu" });
     expect(noMatch.dishSearchStatus).toBe("no_match");
@@ -284,6 +287,19 @@ describe("commerce services", () => {
   });
 
   it.each([
+    ["छोले भटूरे", "Chole Bhature"],
+    ["छोले भटूरे स्पेशल ऑर्डर करो", "Chole Bhature"],
+    ["छोले भठूरे", "Chole Bhature"],
+    ["कड़ाही पनीर", "Kadai Paneer"],
+    ["बिरयानी", "Biryani"],
+    ["दोसा", "Dosa"],
+    ["इडली", "Idli"],
+    ["वड़ा पाव", "Vada Pav"],
+    ["पाव भाजी", "Pav Bhaji"],
+    ["पानी पूरी", "Pani Puri"],
+    ["दाल मखनी", "Dal Makhani"],
+    ["गुलाब जामुन", "Gulab Jamun"],
+    ["रसमलाई", "Rasmalai"],
     ["kadai paneer", "Kadhai Paneer (Regular)"],
     ["kadhai paneer", "Kadai Paneer"],
     ["karahi paneer", "Kadai Paneer"],

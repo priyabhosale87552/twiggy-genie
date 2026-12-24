@@ -1,3 +1,5 @@
+import { normalizeHindiText } from "../lib/hindi-text";
+
 const amountPattern = String.raw`((?:\d{1,3}(?:,\d{2,3})+|\d+))`;
 const maxBudgetLimit = 2_147_483_647;
 
@@ -16,6 +18,7 @@ const explicitLimitPatterns = [
 ];
 
 export function extractBudgetLimit(text: string): number | undefined {
+  text = normalizeHindiText(text);
   const limits: number[] = [];
   for (const pattern of explicitLimitPatterns) {
     const matches = pattern.global ? text.matchAll(pattern) : [pattern.exec(text)];
@@ -45,8 +48,9 @@ export function historicalBudgetLimit(
 }
 
 export function extractMinimumSpiceLevel(text: string): number | undefined {
+  text = normalizeHindiText(text);
   const normalized = text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
-  if (/\b(?:not|less|mild|kam)\s+(?:very\s+)?(?:spicy|teekha|tikha)\b/.test(normalized)) {
+  if (/\b(?:not|less|mild)\s+(?:very\s+)?(?:spicy|teekha|tikha)\b|(?<!se )\bkam\s+(?:very\s+)?(?:spicy|teekha|tikha)\b/.test(normalized)) {
     return undefined;
   }
   return /\b(?:spicy|teekha|tikha)\b/.test(normalized) ? 3 : undefined;

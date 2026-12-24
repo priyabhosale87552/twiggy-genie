@@ -319,6 +319,7 @@ export async function streamGenieTurn(input: {
   ledger: ApprovalLedger;
   redactionSecrets?: readonly string[];
   tools?: Awaited<ReturnType<typeof createGenieTools>>;
+  replyStyleText?: string;
   onTurnFinish?: (result: { text: string }) => Promise<void>;
 }) {
   const tools = input.tools ?? await createGenieTools(input.mcp, input.ledger);
@@ -339,7 +340,7 @@ export async function streamGenieTurn(input: {
   return streamText({
     model: input.model,
     messages: input.messages,
-    instructions: `${orderInstructions(input.ledger)}\n${replyStyleInstruction(latestUserText)}`,
+    instructions: `${orderInstructions(input.ledger)}\n${replyStyleInstruction(input.replyStyleText ?? latestUserText)}`,
     tools,
     stopWhen: isStepCount(6),
     onFinish: async ({ text }) => {

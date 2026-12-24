@@ -20,6 +20,8 @@ describe("food request clarification gate", () => {
     expect(clarificationForFoodRequest("order laddu", [], false)).toBeNull();
     expect(clarificationForFoodRequest("jalebi", [], false)).toBeNull();
     expect(clarificationForFoodRequest("pizza", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("छोले भटूरे स्पेशल ऑर्डर करो", [], false)).toBeNull();
+    expect(clarificationForFoodRequest("३०० से कम मसालेदार", [], false)).toBeNull();
     expect(clarificationForFoodRequest("mujhe paneer chahiye, 300 se kam", [], false)).toBeNull();
     expect(clarificationForFoodRequest("mujhe kuch spicy veg chahiye, 300 se kam", [], false)).toBeNull();
     expect(clarificationForFoodRequest("something spicy and veg under 300", [], false)).toBeNull();
@@ -55,6 +57,10 @@ describe("food request clarification gate", () => {
   it("asks when a contextual follow-up has no concrete prior request", () => {
     expect(clarificationForFoodRequest("make it two", [], false))
       .toBe("What kind of food or dish are you in the mood for?");
+  });
+
+  it("asks in Devanagari when a Hindi request has no concrete food goal", () => {
+    expect(clarificationForFoodRequest("कुछ अच्छा", [], false)).toBe("आप किस तरह का खाना या डिश लेना चाहेंगे?");
   });
 
   it.each(["regular", "D2213", "the cheaper one", "make it two", "haan kar do", "nahi rehne do"])(

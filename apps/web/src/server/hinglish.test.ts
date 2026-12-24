@@ -15,7 +15,16 @@ describe("Roman-script Hinglish support", () => {
     ["2 dosa", 2],
     ["make it two", 2],
     ["haan kar do", null],
+    ["दो पनीर टिक्का सलाद", 2],
+    ["तीन इडली", 3],
+    ["चार dosa", 4],
+    ["पाँच dosa", 5],
   ])("extracts count from %s", (text, expected) => {
     expect(extractRequestedQuantity(text)).toBe(expected);
+  });
+
+  it("detects Devanagari reply style and converts Hindi numerals", () => {
+    expect(replyStyleInstruction("छोले भटूरे स्पेशल ऑर्डर करो")).toContain("Hindi using Devanagari");
+    expect(extractRequestedQuantity("१२ पनीर टिक्का सलाद")).toBe(12);
   });
 });

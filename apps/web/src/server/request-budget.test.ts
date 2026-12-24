@@ -14,6 +14,8 @@ describe("request budget extraction", () => {
     ["300 se kam", 300],
     ["300 tak", 300],
     ["300 ke andar", 300],
+    ["३०० से कम मसालेदार", 300],
+    ["300 तक", 300],
   ])("extracts an explicit total limit from %s", (text, expected) => {
     expect(extractBudgetLimit(text)).toBe(expected);
   });
@@ -48,7 +50,7 @@ describe("request budget extraction", () => {
 });
 
 describe("request spice extraction", () => {
-  it.each(["something spicy", "mujhe teekha veg chahiye", "tikha please"]) (
+  it.each(["something spicy", "mujhe teekha veg chahiye", "tikha please", "३०० से कम मसालेदार"]) (
     "requires a spicy catalog result for %s",
     (text) => expect(extractMinimumSpiceLevel(text)).toBe(3),
   );

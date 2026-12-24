@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import type { Diet } from "../domain/safety.js";
+import { normalizeHindiText } from "../domain/hindi-text.js";
 
 export interface AuthProfile {
   address: string | null;
@@ -117,6 +118,7 @@ const allergenAliases: Readonly<Record<string, string>> = {
   ande: "egg",
   kaju: "tree_nut",
   badam: "tree_nut",
+  peanut: "peanut", dairy: "dairy", egg: "egg", gluten: "gluten", soy: "soy", shellfish: "shellfish", "tree nut": "tree_nut",
 };
 const cities = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const allowedProfileFields = new Set(["address", "city", "diet", "allergens", "budget"]);
@@ -181,7 +183,7 @@ function normalizeAllergens(value: unknown): string[] {
     if (typeof allergen !== "string") {
       throw new InvalidInputError("allergens must be a list of supported allergens.");
     }
-    const item = allergen.trim().toLowerCase();
+    const item = normalizeHindiText(allergen.trim()).toLowerCase();
     const canonical = allergenAliases[item] ?? item;
     if (!allergens.has(canonical)) {
       throw new InvalidInputError(`Unsupported allergen: ${item || "(empty)"}.`);
