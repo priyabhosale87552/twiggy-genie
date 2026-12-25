@@ -19,6 +19,7 @@ import { preferenceMemorySchema, type PreferenceMemoryView } from "@/lib/prefere
 import { approvalInputAction, hasBrowserSpeechRecognition, textForSpeech, transcriptFromSpeech, voiceApprovalGuidance } from "@/lib/voice";
 import { isHinglish } from "@/server/hinglish";
 import { isDevanagariText } from "@/lib/hindi-text";
+import { startOrderTracking } from "@/lib/order-tracking";
 import {
   parseChatHistory,
   parseChatList,
@@ -524,25 +525,15 @@ function ChatConversation({
 
   const trackingOrderIds = trackingOrders.map((order) => order.id).join(",");
   useEffect(() => {
-    const sources = trackingOrderIds.split(",").filter(Boolean).map((orderId) => {
-      const source = new EventSource(`/api/orders/${encodeURIComponent(orderId)}/events`);
-      source.addEventListener("order-status", (event) => {
-        try {
-          const data: unknown = JSON.parse((event as MessageEvent<string>).data);
-          if (typeof data !== "object" || data === null || !("status" in data) ||
-              typeof data.status !== "string" || !("etaMinutes" in data) || typeof data.etaMinutes !== "number") return;
+    const stops = trackingOrderIds.split(",").filter(Boolean).map((orderId) => startOrderTracking(orderId, (update) => {
           setTrackingOrders((previous) => previous.map((order) => order.id === orderId
-            ? { ...order, status: data.status as OrderListEntry["status"], etaMinutes: data.etaMinutes as number }
+            ? { ...order, status: update.status as OrderListEntry["status"], etaMinutes: update.etaMinutes }
             : order));
-          setPlacedOrder((previous) => previous?.id === orderId && previous.status !== data.status
-            ? { ...previous, status: data.status as string }
+          setPlacedOrder((previous) => previous?.id === orderId && previous.status !== update.status
+            ? { ...previous, status: update.status }
             : previous);
-          if (data.status === "DELIVERED" || data.status === "CANCELLED") source.close();
-        } catch { /* Ignore malformed stream events. */ }
-      });
-      return source;
-    });
-    return () => { for (const source of sources) source.close(); };
+        }));
+    return () => { for (const stop of stops) stop(); };
   }, [trackingOrderIds]);
 
   const reloadHistory = useCallback(async (): Promise<void> => {

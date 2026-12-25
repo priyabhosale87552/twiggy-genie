@@ -1,5 +1,90 @@
 # twiggy-genie
 
+## Deployment
+
+Deploy the API and web app as separate Node services from the repository root
+so npm workspaces can resolve their dependencies. The API listens on the host
+provided `PORT`; the Next.js server uses its `PORT` setting as well.
+
+Before the first API start, set the API service's `DATABASE_URL` and apply the
+schema and catalogue data:
+
+```sh
+npm ci
+npm run db:schema
+npm run db:seed
+```
+
+`db:schema` applies `apps/api/src/db/schema.sql`; `db:seed` applies the schema
+again and upserts the restaurants and dishes. Run schema changes as a deploy
+pre-step before starting the API. For subsequent deployments, run the schema
+step whenever the schema changes; rerun the seed step only when refreshing the
+catalogue.
+
+Build and start the API service with:
+
+```sh
+npm run build --workspace @twiggy/api
+npm run start --workspace @twiggy/api
+```
+
+Build and start the web service with:
+
+```sh
+npm run build --workspace @twiggy/web
+npm run start --workspace @twiggy/web
+```
+
+The API liveness endpoint is `GET /health`. The public evaluation-token route
+`POST /api/eval/token` remains enabled with a generous per-IP rate limit,
+enough for repeated hidden test runs. Configure
+the trusted proxy hop count for the hosting provider so Express sees client
+addresses; use one hop behind a single reverse proxy.
+
+### Environment variables
+
+Set these on the API service (names only; do not commit secrets):
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string; required by the API and schema/seed commands |
+| `PORT` | Port supplied by the host |
+| `ENFORCE_HOURS` | Controls whether listed opening hours are enforced |
+| `AUTH_TOKEN_TTL_MS` | Bearer token lifetime in milliseconds |
+| `ORDER_EVENT_POLL_INTERVAL_MS` | Server-side interval for computing SSE order status updates |
+| `ORDER_ACCEPTED_AFTER_MS` | Order status timing threshold |
+| `ORDER_PREPARING_AFTER_MS` | Order status timing threshold |
+| `ORDER_OUT_FOR_DELIVERY_AFTER_MS` | Order status timing threshold |
+| `ORDER_DELIVERED_AFTER_MS` | Order status timing threshold |
+| `EVAL_TOKEN_RATE_LIMIT` | Maximum eval-token requests per IP in a window |
+| `EVAL_TOKEN_RATE_WINDOW_MS` | Eval-token rate-limit window in milliseconds |
+| `TRUST_PROXY_HOPS` | Trusted reverse-proxy hop count used to resolve the client IP for rate limiting |
+
+Set these on the web service:
+
+| Variable | Purpose |
+| --- | --- |
+| `TWIGGY_API_URL` | Public or private base URL of the API service |
+| `TWIGGY_MCP_URL` | API Streamable HTTP endpoint, ending in `/mcp` |
+| `GENIE_PROVIDER` | Selects the model provider |
+| `GENIE_MODEL` | Model name accepted by the selected provider |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | Required when `GENIE_PROVIDER` is `google` |
+| `GROQ_API_KEY` | Required when `GENIE_PROVIDER` is `groq` |
+| `PORT` | Port supplied by the web host |
+| `NODE_ENV` | Runtime mode; production mode enables the cookie `Secure` flag |
+
+For the eval runner only, `EVAL_API_URL` and `EVAL_WEB_URL` can override the
+API and web base URLs. The web service stores the bearer token only in an
+httpOnly, same-site cookie; in production it also sets `Secure`.
+
+On Render, create two Node web services from the repository root. Use the API
+build/start commands above for one service and the web build/start commands
+for the other; set the environment variables for each service from the tables
+above. Set `TRUST_PROXY_HOPS` to the number of trusted proxy hops in front of
+the API. Set `TWIGGY_API_URL` and `TWIGGY_MCP_URL` on the web service to the API
+service's address. Provision PostgreSQL, then run the schema and seed commands
+with the API service's `DATABASE_URL` before routing traffic to the web app.
+
 ## MCP endpoint
 
 The API exposes the Twiggy tools over Streamable HTTP at `POST /mcp`. Every

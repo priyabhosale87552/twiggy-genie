@@ -67,10 +67,10 @@ async function main(): Promise<void> {
   let databaseUrl: string | undefined;
 
   try {
-    const envText = await readFile(resolve(repositoryRoot, ".env"), "utf8");
-    databaseUrl = dotenv.parse(envText).DATABASE_URL;
+    dotenv.config({ path: resolve(repositoryRoot, ".env") });
+    databaseUrl = process.env.DATABASE_URL;
     if (!databaseUrl) {
-      throw new Error("DATABASE_URL is missing or empty in the root .env file.");
+      throw new Error("DATABASE_URL is required.");
     }
 
     const schema = await readFile(new URL("./schema.sql", import.meta.url), "utf8");

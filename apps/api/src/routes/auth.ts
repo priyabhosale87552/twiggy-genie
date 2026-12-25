@@ -5,6 +5,44 @@ import {
   type AuthService,
 } from "../services/auth.js";
 
+export interface EvalTokenRateLimitOptions {
+  limit?: number;
+  windowMs?: number;
+  now?: () => number;
+}
+
+export function createEvalTokenRateLimiter(options: EvalTokenRateLimitOptions = {}) {
+  const limit = options.limit ?? 600;
+  const windowMs = options.windowMs ?? 15 * 60_000;
+  const now = options.now ?? Date.now;
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(windowMs) || windowMs < 1) {
+    throw new RangeError("Eval token rate limit and window must be positive integers.");
+  }
+  const windows = new Map<string, { startedAt: number; count: number }>();
+  return (request: Request, response: Response, next: (error?: unknown) => void): void => {
+    const currentTime = now();
+    const ip = request.ip || request.socket.remoteAddress || "unknown";
+    let bucket = windows.get(ip);
+    if (!bucket || currentTime - bucket.startedAt >= windowMs || currentTime < bucket.startedAt) {
+      bucket = { startedAt: currentTime, count: 0 };
+      windows.set(ip, bucket);
+    }
+    if (bucket.count >= limit) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((bucket.startedAt + windowMs - currentTime) / 1000));
+      response.setHeader("Retry-After", String(retryAfterSeconds));
+      response.status(429).json({ error: "Too many evaluation tokens requested. Try again later." });
+      return;
+    }
+    bucket.count += 1;
+    if (windows.size > 10_000) {
+      for (const [key, value] of windows) {
+        if (currentTime - value.startedAt >= windowMs) windows.delete(key);
+      }
+    }
+    next();
+  };
+}
+
 function authenticatedUserId(response: Response): string {
   const userId: unknown = response.locals.authUserId;
   if (typeof userId !== "string") {
@@ -13,8 +51,9 @@ function authenticatedUserId(response: Response): string {
   return userId;
 }
 
-export function createAuthRouter(auth: AuthService): Router {
+export function createAuthRouter(auth: AuthService, evalRateLimit: EvalTokenRateLimitOptions = {}): Router {
   const router = Router();
+  const limitEvalTokens = createEvalTokenRateLimiter(evalRateLimit);
 
   router.post("/api/auth/signup", async (request, response) => {
     response.status(201).json(await auth.signup(request.body));
@@ -24,7 +63,7 @@ export function createAuthRouter(auth: AuthService): Router {
     response.status(200).json(await auth.login(request.body));
   });
 
-  router.post("/api/eval/token", async (request, response) => {
+  router.post("/api/eval/token", limitEvalTokens, async (request, response) => {
     response.status(200).json(await auth.createEvalToken(request.body));
   });
 

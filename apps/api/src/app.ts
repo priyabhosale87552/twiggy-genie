@@ -33,7 +33,16 @@ export function createApp(
     response.status(200).json({ status: "ok" });
   });
   if (auth) {
-    app.use(createAuthRouter(auth));
+    const rateLimit = (value: string | undefined, fallback: number): number => {
+      if (value === undefined || value.trim() === "") return fallback;
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) throw new RangeError("Eval token rate-limit settings must be positive integers.");
+      return parsed;
+    };
+    app.use(createAuthRouter(auth, {
+      limit: rateLimit(process.env.EVAL_TOKEN_RATE_LIMIT, 600),
+      windowMs: rateLimit(process.env.EVAL_TOKEN_RATE_WINDOW_MS, 15 * 60_000),
+    }));
   }
   if (restServices?.chats || restServices?.orders) {
     if (!auth) {

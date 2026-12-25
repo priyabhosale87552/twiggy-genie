@@ -10,7 +10,8 @@
     "dev:web": "npm run dev --workspace @twiggy/web",
     "eval": "npm run eval --workspace @twiggy/evals --",
     "test": "npm run test --workspaces --if-present",
-    "db:seed": "npm run db:seed --workspace @twiggy/api"
+    "db:seed": "npm run db:seed --workspace @twiggy/api",
+    "db:schema": "npm run db:schema --workspace @twiggy/api"
   },
   "dependencies": {
     "@neon/config": "^1.18.1",
