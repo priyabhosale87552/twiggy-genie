@@ -33,9 +33,10 @@ import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from
 import { parseChatRequest } from "../../../server/chat-request";
 import { preferenceMemorySchema } from "../../../lib/preference-memory";
 import { normalizeHindiText } from "../../../lib/hindi-text";
-import { dishUnavailableReply } from "../../../server/dish-search-reply";
+import { dishUnavailableReply, explicitDishSearchTerm, hasConcreteCatalogGoal } from "../../../server/dish-search-reply";
 import { extractRequestedQuantity } from "../../../server/hinglish";
 import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../server/dish-choices";
+import { selectOrderCandidate, shouldCompleteOrderRequest } from "../../../server/order-intent";
 import {
   preferenceMemoryMessage,
   preferenceMemoryUnavailableMessage,
@@ -256,6 +257,39 @@ export async function POST(request: Request): Promise<Response> {
     };
     await client.connect(transport);
     const toolActivity: ServerToolActivity[] = [];
+    const explicitDish = explicitDishSearchTerm(normalizedText);
+    if (explicitDish) {
+      const searchInput = { dishName: explicitDish };
+      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
+      toolActivity.push({
+        callId: crypto.randomUUID(),
+        name: "search_restaurants",
+        input: searchInput,
+        output: resultForActivity(searchResult),
+      });
+    } else if (hasConcreteCatalogGoal(normalizedText)) {
+      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
+      const searchOutput = resultForActivity(searchResult);
+      toolActivity.push({
+        callId: crypto.randomUUID(),
+        name: "search_restaurants",
+        input: {},
+        output: searchOutput,
+      });
+      if (typeof searchOutput === "object" && searchOutput !== null &&
+          "restaurants" in searchOutput && Array.isArray(searchOutput.restaurants)) {
+        const restaurantIds = searchOutput.restaurants.slice(0, 4).flatMap((restaurant) =>
+          typeof restaurant === "object" && restaurant !== null &&
+          "id" in restaurant && typeof restaurant.id === "string" ? [restaurant.id] : [],
+        );
+        const menuActivities = await Promise.all(restaurantIds.map(async (restaurantId) => {
+          const input = { restaurantId };
+          const menuResult = await mcp.callTool({ name: "get_menu", arguments: input });
+          return { callId: crypto.randomUUID(), name: "get_menu", input, output: resultForActivity(menuResult) } satisfies ServerToolActivity;
+        }));
+        toolActivity.push(...menuActivities);
+      }
+    }
     let safeAssistantText = "";
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
@@ -271,6 +305,72 @@ export async function POST(request: Request): Promise<Response> {
       replyStyleText: text,
       onTurnFinish: async ({ text: assistantText }) => {
         try {
+          const existingAdd = toolActivity.some((activity) => activity.name === "add_to_cart");
+          const noMatchSearch = [...toolActivity].reverse().find((activity) =>
+            activity.name === "search_restaurants" &&
+            typeof activity.input === "object" && activity.input !== null &&
+            typeof activity.output === "object" && activity.output !== null &&
+            "dishSearchStatus" in activity.output && activity.output.dishSearchStatus === "no_match" &&
+            "suggestions" in activity.output && Array.isArray(activity.output.suggestions),
+          );
+          if (noMatchSearch && typeof noMatchSearch.output === "object" && noMatchSearch.output !== null) {
+            const suggestions = noMatchSearch.output.suggestions as unknown[];
+            let restaurantIds = suggestions.slice(0, 3).flatMap((suggestion) =>
+              typeof suggestion === "object" && suggestion !== null &&
+              "restaurantId" in suggestion && typeof suggestion.restaurantId === "string"
+                ? [suggestion.restaurantId]
+                : [],
+            );
+            const hasFamilySuggestions = typeof noMatchSearch.output.message === "string" &&
+              noMatchSearch.output.message.toLocaleLowerCase().includes("same family") && suggestions.length > 0;
+            if (!hasFamilySuggestions) {
+              const broadResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
+              const broadOutput = resultForActivity(broadResult);
+              toolActivity.push({ callId: crypto.randomUUID(), name: "search_restaurants", input: {}, output: broadOutput });
+              if (typeof broadOutput === "object" && broadOutput !== null && "restaurants" in broadOutput &&
+                  Array.isArray(broadOutput.restaurants)) {
+                restaurantIds = [
+                  ...restaurantIds,
+                  ...broadOutput.restaurants.slice(0, 4).flatMap((restaurant) =>
+                    typeof restaurant === "object" && restaurant !== null &&
+                    "id" in restaurant && typeof restaurant.id === "string" ? [restaurant.id] : [],
+                  ),
+                ];
+              }
+            }
+            const alreadyInspected = new Set(toolActivity.flatMap((activity) =>
+              activity.name === "get_menu" && typeof activity.input === "object" &&
+              activity.input !== null && "restaurantId" in activity.input &&
+              typeof activity.input.restaurantId === "string" ? [activity.input.restaurantId] : [],
+            ));
+            const menusToInspect = [...new Set(restaurantIds)]
+              .filter((restaurantId) => !alreadyInspected.has(restaurantId))
+              .slice(0, 4);
+            const menuActivities = await Promise.all(menusToInspect.map(async (restaurantId) => {
+              const input = { restaurantId };
+              const result = await mcp.callTool({ name: "get_menu", arguments: input });
+              return { callId: crypto.randomUUID(), name: "get_menu", input, output: resultForActivity(result) } satisfies ServerToolActivity;
+            }));
+            toolActivity.push(...menuActivities);
+          }
+          const unavailableBeforeAdd = dishUnavailableReply(toolActivity) !== null;
+          if (!existingAdd && shouldCompleteOrderRequest(normalizedText, unavailableBeforeAdd)) {
+            const candidate = selectOrderCandidate(normalizedText, buildDishChoices(toolActivity));
+            if (candidate) {
+              const input = {
+                restaurantId: candidate.restaurantId,
+                dishId: candidate.dishId,
+                quantity: extractRequestedQuantity(normalizedText) ?? 1,
+                ...(ledger.getRequestBudgetLimit() === null
+                  ? {}
+                  : { budgetLimit: ledger.getRequestBudgetLimit()! }),
+              };
+              const result = await mcp.callTool({ name: "add_to_cart", arguments: input });
+              const output = resultForActivity(result);
+              toolActivity.push({ callId: crypto.randomUUID(), name: "add_to_cart", input, output });
+              if (!activityError(output)) ledger.recordCartChange();
+            }
+          }
           const previewActivity = await previewAfterCartChange(
             ledger,
             mcp,
@@ -300,9 +400,12 @@ export async function POST(request: Request): Promise<Response> {
               output: { choices },
             });
           }
-          const finalReply = failedAdd
+          const generatedReply = failedAdd
             ? `I couldn't add the selected dish: ${activityError(failedAdd.output)}`
-            : listReply ?? noMatchReply ?? checkedReply.text;
+            : noMatchReply ?? listReply ?? checkedReply.text;
+          const finalReply = generatedReply.trim().length > 0
+            ? generatedReply
+            : "I couldn't complete that search. Please try again with a dish or food preference.";
           safeAssistantText = preferenceMemoryLookupFailed
             ? `I couldn't load your history right now.\n\n${finalReply}`
             : finalReply;

@@ -73,6 +73,7 @@ export function clarificationStreamResponse(text: string): Response {
       writer.write({ type: "text-start", id });
       writer.write({ type: "text-delta", id, delta: text });
       writer.write({ type: "text-end", id });
+      writer.write({ type: "finish", finishReason: "stop" });
     },
   });
   return createUIMessageStreamResponse({ stream });

@@ -80,5 +80,6 @@ describe("food request clarification gate", () => {
     expect(body).toContain("What kind of food would you like?");
     expect(body).toContain("text-start");
     expect(body).toContain("text-end");
+    expect(body).toContain('"type":"finish"');
   });
 });

@@ -74,20 +74,59 @@ export function replaceTextDeltasInUiStream(body: ReadableStream<Uint8Array>, re
         const safeText = replacement();
         const events = source.split(/\r?\n\r?\n/);
         let inserted = false;
-        const output = events.map((event) => {
+        const fallbackId = "genie-safe-fallback";
+        const fallbackEvents = [
+          `data: ${JSON.stringify({ type: "text-start", id: fallbackId })}`,
+          `data: ${JSON.stringify({ type: "text-delta", id: fallbackId, delta: safeText })}`,
+          `data: ${JSON.stringify({ type: "text-end", id: fallbackId })}`,
+        ];
+        const output: string[] = [];
+        let hasFinish = false;
+        for (const event of events) {
           const dataLine = event.split(/\r?\n/).find((line) => line.startsWith("data: "));
-          if (!dataLine || dataLine === "data: [DONE]") return event;
+          if (dataLine === "data: [DONE]") {
+            if (!hasFinish && safeText.trim().length > 0) {
+              if (!inserted) {
+                output.push(...fallbackEvents);
+                inserted = true;
+              }
+              output.push(`data: ${JSON.stringify({ type: "finish", finishReason: "stop" })}`);
+              hasFinish = true;
+            }
+            output.push(event);
+            continue;
+          }
+          if (!dataLine) {
+            if (event) output.push(event);
+            continue;
+          }
           try {
             const payload = JSON.parse(dataLine.slice(6)) as Record<string, unknown>;
-            if (payload.type !== "text-delta") return event;
-            if (inserted) return "";
-            inserted = true;
-            return event.replace(dataLine, `data: ${JSON.stringify({ ...payload, delta: safeText })}`);
+            if (payload.type === "text-delta") {
+              if (!inserted) {
+                inserted = true;
+                output.push(event.replace(dataLine, `data: ${JSON.stringify({ ...payload, delta: safeText })}`));
+              }
+              continue;
+            }
+            if (payload.type === "finish") {
+              if (!inserted && safeText.trim().length > 0) {
+                output.push(...fallbackEvents);
+                inserted = true;
+              }
+              hasFinish = true;
+            }
+            output.push(event);
           } catch {
-            return event;
+            output.push(event);
           }
-        }).filter(Boolean).join("\n\n");
-        controller.enqueue(encoder.encode(output));
+        }
+        if (safeText.trim().length > 0) {
+          if (!inserted) output.push(...fallbackEvents);
+          if (!hasFinish) output.push(`data: ${JSON.stringify({ type: "finish", finishReason: "stop" })}`);
+        }
+        const serialized = output.filter(Boolean).join("\n\n");
+        controller.enqueue(encoder.encode(serialized));
         controller.close();
       } catch (error) {
         controller.error(error);

@@ -37,28 +37,47 @@ export interface ServerToolActivity {
 }
 
 const searchInput = z.object({
-  cuisine: z.string().optional(),
-  dishName: z.string().min(1).max(100).optional(),
-  veg: z.boolean().optional(),
-  minPrice: z.number().nonnegative().optional(),
-  maxPrice: z.number().nonnegative().optional(),
-  minRating: z.number().min(0).max(5).optional(),
-  maxSpiceLevel: z.number().int().min(0).max(5).optional(),
-  minSpiceLevel: z.number().int().min(0).max(5).optional(),
-  maxEtaMinutes: z.number().nonnegative().optional(),
+  cuisine: z.string().nullable().optional(),
+  dishName: z.string().max(100).nullable().optional(),
+  veg: z.boolean().nullable().optional(),
+  minPrice: z.number().nonnegative().nullable().optional(),
+  maxPrice: z.number().nonnegative().nullable().optional(),
+  minRating: z.number().min(0).max(5).nullable().optional(),
+  maxSpiceLevel: z.number().int().min(0).max(5).nullable().optional(),
+  minSpiceLevel: z.number().int().min(0).max(5).nullable().optional(),
+  maxEtaMinutes: z.number().nonnegative().nullable().optional(),
 }).strict();
+
+function normalizeSearchInput(args: z.infer<typeof searchInput>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(args)) {
+    if (value === null || value === undefined) continue;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length === 0) continue;
+      normalized[key] = trimmed;
+      continue;
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+}
 
 const restaurantInput = z.object({
   restaurantId: z.string().min(1).max(100),
-  budgetLimit: z.number().int().min(0).optional(),
-  minSpiceLevel: z.number().int().min(0).max(5).optional(),
+  budgetLimit: z.number().int().min(0).nullable().optional(),
+  minSpiceLevel: z.number().int().min(0).max(5).nullable().optional(),
 }).strict();
 
 const addToCartInput = z.object({
-  restaurantId: z.string().min(1).max(100).optional(),
+  restaurantId: z.string().min(1).max(100).nullable().optional(),
   dishId: z.string().min(1).max(100),
   quantity: z.number().int().min(0),
 }).strict();
+
+function withoutNullArguments(args: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null && value !== undefined));
+}
 
 const placeOrderInput = z.object({
   confirmationId: z.string().min(1).max(100),
@@ -121,6 +140,7 @@ function orderInstructions(ledger: ApprovalLedger): string {
     "Describe dishes only with the exact name and fields returned by tools: price, ETA, spice level, veg type, and allergens. Do not invent descriptions or explain what a variant means. Preserve the exact dish name returned by the tool.",
     "Use search_restaurants.dishName to check whether a requested dish exists in a safe menu in the user's city; cuisine filters accept cuisine names only.",
     "Use dishSearchStatus from search_restaurants. When it is matched or near_matches, do not say the dish is unavailable. Only when it is no_match and hasNearMatches is false may you say it is unavailable in the user's city; use the returned safe local suggestions, or inspect local menus if suggestions are empty, and name an alternative actually found. Never add an alternative unless the user asks.",
+    "When the user clearly asks you to get, order, or add a meal, do not stop after listing options: choose a tool-verified dish that meets their stated goals, add it to the cart, and preview the cart. Then ask for approval; never place the order in the same turn.",
     "Understand Hinglish food requests and quantity words: `do` means two and `teen` means three when used as a count; `kar do` is an approval phrase, not a quantity. Understand `mungfali` as peanut, `doodh` as dairy, `ande` as egg, and `kaju`/`badam` as tree nuts. Never change or override the authenticated stored profile; its diet and allergens remain the safety authority.",
     "Always show the latest cart preview and wait for a later user message explicitly approving it before placing an order.",
     "If a preview says it exceeds the profile budget, tell the user and ask whether they want to continue; the profile budget is a warning, not a spending block.",
@@ -272,17 +292,17 @@ export async function createGenieTools(
     search_restaurants: tool({
       description: "Search the user's city for open restaurants matching cuisine, price, rating, veg, spice, and ETA filters.",
       inputSchema: searchInput,
-      execute: (args) => call("search_restaurants", args),
+      execute: (args) => call("search_restaurants", normalizeSearchInput(args)),
     }),
     get_menu: tool({
       description: "Get the safe menu for an open restaurant.",
       inputSchema: restaurantInput,
-      execute: (args) => call("get_menu", args),
+      execute: (args) => call("get_menu", withoutNullArguments(args)),
     }),
     add_to_cart: tool({
       description: "Set a dish quantity in the cart; zero removes it. Omit restaurantId to derive it from dishId.",
       inputSchema: addToCartInput,
-      execute: (args) => call("add_to_cart", args),
+      execute: (args) => call("add_to_cart", withoutNullArguments(args)),
     }),
     view_cart: tool({
       description: "View the current cart.",
@@ -342,7 +362,7 @@ export async function streamGenieTurn(input: {
     messages: input.messages,
     instructions: `${orderInstructions(input.ledger)}\n${replyStyleInstruction(input.replyStyleText ?? latestUserText)}`,
     tools,
-    stopWhen: isStepCount(6),
+    stopWhen: isStepCount(10),
     onFinish: async ({ text }) => {
       if (text.includes("?")) {
         input.ledger.markClarificationAsked();

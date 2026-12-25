@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   storedMessages: [] as unknown[],
   toolCalls: [] as Array<{ name: string; arguments: Record<string, unknown> }>,
   toolResult: undefined as unknown,
+  skipToolActivity: false,
+  omitTextDelta: false,
 }));
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "test-token" }) }) }));
@@ -46,15 +48,20 @@ vi.mock("../../../server/genie-agent", () => ({
     return {};
   },
   streamGenieTurn: async (input: { onTurnFinish: (value: { text: string }) => Promise<void> }) => {
-    mocks.recordTool?.({
-      callId: "c1", name: "search_restaurants", input: mocks.searchInput,
-      output: mocks.searchOutput ?? { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
-    });
+    if (!mocks.skipToolActivity) {
+      mocks.recordTool?.({
+        callId: "c1", name: "search_restaurants", input: mocks.searchInput,
+        output: mocks.searchOutput ?? { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
+      });
+    }
     await input.onTurnFinish({ text: mocks.streamedText });
     return { toUIMessageStreamResponse: () => new Response([
-      "data: {\"type\":\"text-start\",\"id\":\"t1\"}\n\n",
-      `data: ${JSON.stringify({ type: "text-delta", id: "t1", delta: mocks.streamedText })}\n\n`,
-      "data: {\"type\":\"text-end\",\"id\":\"t1\"}\n\n",
+      ...(mocks.omitTextDelta ? [] : [
+        "data: {\"type\":\"text-start\",\"id\":\"t1\"}\n\n",
+        `data: ${JSON.stringify({ type: "text-delta", id: "t1", delta: mocks.streamedText })}\n\n`,
+        "data: {\"type\":\"text-end\",\"id\":\"t1\"}\n\n",
+      ]),
+      "data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n",
     ].join("")) };
   },
 }));
@@ -72,6 +79,8 @@ describe("chat route dish claim safety", () => {
     mocks.storedMessages = [];
     mocks.toolCalls = [];
     mocks.toolResult = undefined;
+    mocks.skipToolActivity = false;
+    mocks.omitTextDelta = false;
   });
 
   it("replaces unsupported variant claims in the real chat route response", async () => {
@@ -87,12 +96,31 @@ describe("chat route dish claim safety", () => {
       expect(body).not.toContain("huge serving");
       expect(mocks.savedAssistant).toHaveBeenCalledWith(
         "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
-        expect.stringContaining("Available dish options"), [expect.objectContaining({ name: "search_restaurants" })],
+        expect.stringContaining("Available dish options"), expect.arrayContaining([expect.objectContaining({ name: "search_restaurants" })]),
       );
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("replaced unsupported dish claim"));
     } finally {
       warning.mockRestore();
     }
+  });
+
+  it("persists a non-empty fallback when a model stream fails before producing text or tool activity", async () => {
+    mocks.streamedText = "";
+    mocks.skipToolActivity = true;
+    mocks.omitTextDelta = true;
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "show me food" }),
+    }));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(body).toContain("I couldn't complete that search. Please try again with a dish or food preference.");
+    expect(mocks.savedAssistant).toHaveBeenCalledWith(
+      "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+      "I couldn't complete that search. Please try again with a dish or food preference.", [],
+    );
   });
 
   it.each([404, 500])("continues the chat without memory when the memory endpoint returns %s", async (statusCode) => {
@@ -155,12 +183,88 @@ describe("chat route dish claim safety", () => {
     const body = await response.text();
 
     expect(response.status).toBe(200);
-    expect(body).toContain("laddu isn't available in your city");
-    expect(body).toContain("Gulab Jamun — ₹100, 20 min ETA");
+    expect(body).toContain("laddu is not available here");
+    expect(body).toContain("Gulab Jamun - Rs 100, 20 min ETA");
     expect(mocks.savedAssistant).toHaveBeenCalledWith(
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
-      expect.stringContaining("Gulab Jamun — ₹100, 20 min ETA"), expect.any(Array),
+      expect.stringContaining("Gulab Jamun - Rs 100, 20 min ETA"), expect.any(Array),
     );
+  });
+
+  it("keeps the unavailable-dish explanation when safe suggestions also form selectable choices", async () => {
+    mocks.streamedText = "Here are some options.";
+    mocks.searchInput = { dishName: "Paneer Biryani" };
+    mocks.searchOutput = {
+      dishSearchStatus: "no_match",
+      hasNearMatches: false,
+      message: "No exact or near dish-name match; safe dishes from the same family are suggested below.",
+      suggestions: [{
+        dishId: "D0407", restaurantId: "R0004", restaurantName: "Mumbai Kitchen",
+        name: "Kadai Paneer", price: 280, etaMinutes: 24,
+      }],
+    };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order Paneer Biryani" }),
+    }));
+    const body = await response.text();
+
+    expect(body).toContain("Paneer Biryani is not available here");
+    expect(body).toContain("Kadai Paneer");
+    expect(body).not.toContain("Here are safe available options");
+  });
+
+  it("adds a safe tool-listed dish for a direct meal request and starts the preview flow", async () => {
+    mocks.streamedText = "I found a suitable lunch.";
+    mocks.searchOutput = { matchingDishes: [
+      { dishId: "D1", restaurantId: "R1", restaurantName: "One", name: "Spicy Dish", price: 200, etaMinutes: 20, spiceLevel: 4 },
+      { dishId: "D2", restaurantId: "R1", restaurantName: "One", name: "Mild Dish", price: 220, etaMinutes: 20, spiceLevel: 1 },
+    ] };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "get me a light jain lunch" }),
+    }));
+    await response.text();
+
+    expect(response.status).toBe(200);
+    expect(mocks.toolCalls).toContainEqual(expect.objectContaining({
+      name: "add_to_cart", arguments: expect.objectContaining({ dishId: "D2", quantity: 1 }),
+    }));
+  });
+
+  it("searches the named dish in code before the model handles an office order", async () => {
+    mocks.searchOutput = { dishSearchStatus: "no_match", hasNearMatches: false, suggestions: [] };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order 10 paneer biryanis for the office" }),
+    }));
+    await response.text();
+
+    expect(mocks.toolCalls).toContainEqual({ name: "search_restaurants", arguments: { dishName: "paneer biryani" } });
+  });
+
+  it("forces catalog search for a bare dish request and concrete diet/allergen goals", async () => {
+    for (const text of ["chicken biryani for two", "jain food, gluten free"]) {
+      mocks.toolCalls = [];
+      await POST(new Request("http://local/api/chat", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text }),
+      }));
+      expect(mocks.toolCalls.some((call) => call.name === "search_restaurants")).toBe(true);
+    }
+  });
+
+  it("caps safe menu prefetches for a preference-only request", async () => {
+    mocks.toolResult = {
+      structuredContent: { restaurants: Array.from({ length: 10 }, (_, index) => ({ id: `R${index + 1}` })) },
+      content: [],
+    };
+    await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "jain food, gluten free" }),
+    }));
+
+    expect(mocks.toolCalls.filter((call) => call.name === "get_menu")).toHaveLength(4);
   });
 
   it("maps a numeric reply to the persisted dish id and restaurant in code", async () => {

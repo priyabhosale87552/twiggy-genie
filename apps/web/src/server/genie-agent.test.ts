@@ -439,3 +439,83 @@ describe("order approval enforcement with a fake model", () => {
     });
   });
 });
+
+describe("model tool argument normalization", () => {
+  it("drops null and blank optional search filters before calling MCP", async () => {
+    const mcp = createMcpClient();
+    const ledger = new ApprovalLedger();
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("search_restaurants", {
+        cuisine: null,
+        dishName: "",
+        veg: null,
+        minPrice: null,
+        maxPrice: null,
+        minRating: null,
+        maxSpiceLevel: null,
+        minSpiceLevel: null,
+        maxEtaMinutes: null,
+      }),
+      textStream("I checked the available options."),
+    ] });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "show me some food" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledWith({ name: "search_restaurants", arguments: {} });
+  });
+
+  it.each([
+    ["get_menu", { restaurantId: "R001", minSpiceLevel: null }, { restaurantId: "R001" }],
+    ["get_menu", { restaurantId: "R001", budgetLimit: null }, { restaurantId: "R001" }],
+    ["add_to_cart", { restaurantId: null, dishId: "D0001", quantity: 1 }, { dishId: "D0001", quantity: 1 }],
+  ] as const)("removes null optional arguments from %s calls", async (toolName, modelInput, expectedArguments) => {
+    const mcp = createMcpClient();
+    const ledger = new ApprovalLedger();
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream(toolName, modelInput as unknown as Record<string, unknown>),
+      textStream("Done."),
+    ] });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "show me the menu" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledWith({ name: toolName, arguments: expectedArguments });
+  });
+
+  it("allows a longer multi-tool turn to reach a final assistant answer", async () => {
+    const mcp = createMcpClient();
+    const ledger = new ApprovalLedger();
+    const tools = await createGenieTools(mcp, ledger);
+    const model = new MockLanguageModelV4({ doStream: [
+      ...Array.from({ length: 7 }, () => toolCallStream("view_cart", {})),
+      textStream("Here is the current cart."),
+    ] });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "Find something spicy and affordable." }],
+      mcp,
+      ledger,
+      tools,
+    });
+    const steps = await result.steps;
+
+    expect(steps.at(-1)?.text).toBe("Here is the current cart.");
+    expect(mcp.callTool).toHaveBeenCalledTimes(7);
+  });
+});

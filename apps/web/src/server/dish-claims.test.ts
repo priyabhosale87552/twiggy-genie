@@ -35,4 +35,25 @@ describe("dish claim enforcement", () => {
     expect(result).toContain("Available dish options: Kadai Paneer (Regular) — ₹250, 20 min ETA");
     expect(result).not.toContain("unsupported");
   });
+
+  it("inserts safe fallback text before finish when a tool-only stream has no text delta", async () => {
+    const source = [
+      `data: ${JSON.stringify({ type: "tool-input-start", id: "tool-1", toolName: "search_restaurants" })}\n\n`,
+      `data: ${JSON.stringify({ type: "finish", finishReason: "stop" })}\n\n`,
+    ].join("");
+    const result = await new Response(replaceTextDeltasInUiStream(
+      new Response(source).body!,
+      () => "I couldn't complete that search. Please try again.",
+    )).text();
+    const events = result.split(/\r?\n\r?\n/).filter(Boolean).map((event) => {
+      const dataLine = event.split(/\r?\n/).find((line) => line.startsWith("data: "));
+      return dataLine ? JSON.parse(dataLine.slice(6)) as Record<string, unknown> : {};
+    });
+    const deltaIndex = events.findIndex((event) => event.type === "text-delta");
+    const finishIndex = events.findIndex((event) => event.type === "finish");
+
+    expect(events[deltaIndex]?.delta).toBe("I couldn't complete that search. Please try again.");
+    expect(deltaIndex).toBeGreaterThanOrEqual(0);
+    expect(finishIndex).toBeGreaterThan(deltaIndex);
+  });
 });
