@@ -137,6 +137,43 @@ describe("chat route dish claim safety", () => {
     }
   });
 
+  it("keeps a normal order reply visible when persistence finishes after the response starts", async () => {
+    mocks.deferTurnFinish = true;
+    mocks.streamedText = "I found Kadai Paneer for you.";
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order kadai paneer" }),
+    }));
+    const body = await response.text();
+
+    expect(body).toContain("I found Kadai Paneer for you.");
+    expect(body).not.toContain('"delta":""');
+    expect(mocks.savedAssistant).toHaveBeenCalledWith(
+      "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+      "I found Kadai Paneer for you.", expect.any(Array),
+      expect.objectContaining({ requestId: expect.any(String) }),
+    );
+  });
+
+  it("uses a tool-result summary when the final model reply is empty", async () => {
+    mocks.omitTextDelta = true;
+    mocks.streamedText = "";
+    mocks.searchOutput = { matchingDishes: [
+      { name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 },
+    ] };
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order kadai paneer" }),
+    }));
+    const body = await response.text();
+
+    expect(body).toContain("Available dish options:");
+    expect(body).toContain("Kadai Paneer (Regular)");
+    expect(body).toContain("250");
+    expect(body).toContain("20 min ETA");
+    expect(body).not.toContain('"delta":""');
+  });
+
   it("persists a non-empty fallback when a model stream fails before producing text or tool activity", async () => {
     mocks.streamedText = "";
     mocks.skipToolActivity = true;

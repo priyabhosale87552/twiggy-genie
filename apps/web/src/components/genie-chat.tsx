@@ -20,6 +20,7 @@ import { approvalInputAction, hasBrowserSpeechRecognition, textForSpeech, transc
 import { isHinglish } from "@/server/hinglish";
 import { isDevanagariText } from "@/lib/hindi-text";
 import { startOrderTracking } from "@/lib/order-tracking";
+import { mergeVisibleChatMessages } from "@/lib/chat-message-merge";
 import {
   parseChatHistory,
   parseChatList,
@@ -558,7 +559,8 @@ function ChatConversation({
     if (!history || history.chat.id !== chat.id) {
       throw new Error("The conversation response was invalid.");
     }
-    setMessages(uiMessagesForHistory(history.messages));
+    const loadedMessages = uiMessagesForHistory(history.messages);
+    setMessages((visibleMessages) => mergeVisibleChatMessages(visibleMessages, loadedMessages));
   }, [chat.id, setMessages]);
 
   useEffect(() => {

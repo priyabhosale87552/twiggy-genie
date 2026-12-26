@@ -569,9 +569,12 @@ export async function POST(request: Request): Promise<Response> {
           const generatedReply = failedAdd
             ? `I couldn't add the selected dish: ${activityError(failedAdd.output)}`
             : noMatchReply ?? listReply ?? checkedReply.text;
+          const toolSummary = toolResultFallbackReply(toolActivity);
           const finalReply = generatedReply.trim().length > 0
             ? generatedReply
-            : "I couldn't complete that search. Please try again with a dish or food preference.";
+            : toolSummary.startsWith("Available dish options:")
+              ? toolSummary
+              : "I couldn't complete that search. Please try again with a dish or food preference.";
           safeAssistantText = `${relaxedNote}${preferenceMemoryLookupFailed
             ? `I couldn't load your history right now.\n\n${finalReply}`
             : finalReply}`;
@@ -611,7 +614,20 @@ export async function POST(request: Request): Promise<Response> {
     responseHeaders.set("x-request-id", requestId);
     return new Response(
       streamedResponse.body
-        ? replaceTextDeltasInUiStream(streamedResponse.body, () => safeAssistantText, logDisconnect)
+        ? replaceTextDeltasInUiStream(streamedResponse.body, async () => {
+          // The server-side consumer owns onTurnFinish and persistence. Wait
+          // for it before reading the final safe text so the streamed reply
+          // cannot be replaced with the still-empty pre-save value.
+          try {
+            await streamCompletion;
+          } catch {
+            // onStreamFailure builds a code reply; if it also failed, the
+            // tool-result summary below remains the safe last resort.
+          }
+          return safeAssistantText.trim().length > 0
+            ? safeAssistantText
+            : toolResultFallbackReply(toolActivity);
+        }, logDisconnect)
         : null,
       {
       status: streamedResponse.status,

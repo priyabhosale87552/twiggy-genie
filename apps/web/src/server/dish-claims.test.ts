@@ -55,6 +55,17 @@ describe("dish claim enforcement", () => {
     expect(result).not.toContain("unsupported");
   });
 
+  it("never replaces streamed text with an empty safety result", async () => {
+    const source = `data: ${JSON.stringify({ type: "text-delta", id: "t1", delta: "The saved reply is pending." })}\n\n`;
+    const result = await new Response(replaceTextDeltasInUiStream(
+      new Response(source).body!,
+      () => "",
+    )).text();
+
+    expect(result).toContain("The saved reply is pending.");
+    expect(result).not.toContain('"delta":""');
+  });
+
   it("inserts safe fallback text before finish when a tool-only stream has no text delta", async () => {
     const source = [
       `data: ${JSON.stringify({ type: "tool-input-start", id: "tool-1", toolName: "search_restaurants" })}\n\n`,

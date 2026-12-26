@@ -61,7 +61,7 @@ export function toolResultFallbackReply(activities: readonly ServerToolActivity[
 
 export function replaceTextDeltasInUiStream(
   body: ReadableStream<Uint8Array>,
-  replacement: () => string,
+  replacement: () => string | Promise<string>,
   onCancel?: (reason: unknown) => void,
 ): ReadableStream<Uint8Array> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -78,15 +78,21 @@ export function replaceTextDeltasInUiStream(
           source += decoder.decode(value, { stream: true });
         }
         source += decoder.decode();
-        const safeText = replacement();
+        const candidate = await replacement();
+        // A late safety/finalization callback must never erase text that was
+        // already streamed. Callers should provide a tool-backed fallback;
+        // preserving the original is the final guard against an empty swap.
+        const safeText = candidate.trim().length > 0
+          ? candidate
+          : sourceTextDeltas(source).join("").trim();
         const events = source.split(/\r?\n\r?\n/);
         let inserted = false;
         const fallbackId = "genie-safe-fallback";
-        const fallbackEvents = [
+        const fallbackEvents = safeText.length > 0 ? [
           `data: ${JSON.stringify({ type: "text-start", id: fallbackId })}`,
           `data: ${JSON.stringify({ type: "text-delta", id: fallbackId, delta: safeText })}`,
           `data: ${JSON.stringify({ type: "text-end", id: fallbackId })}`,
-        ];
+        ] : [];
         const output: string[] = [];
         let hasFinish = false;
         for (const event of events) {
@@ -109,14 +115,14 @@ export function replaceTextDeltasInUiStream(
           }
           try {
             const payload = JSON.parse(dataLine.slice(6)) as Record<string, unknown>;
-            if (payload.type === "text-delta") {
+            if (payload.type === "text-delta" && safeText.trim().length > 0) {
               if (!inserted) {
                 inserted = true;
                 output.push(event.replace(dataLine, `data: ${JSON.stringify({ ...payload, delta: safeText })}`));
               }
               continue;
             }
-            if (payload.type === "finish") {
+            if (payload.type === "finish" && safeText.trim().length > 0) {
               if (!inserted && safeText.trim().length > 0) {
                 output.push(...fallbackEvents);
                 inserted = true;
@@ -144,5 +150,18 @@ export function replaceTextDeltasInUiStream(
       onCancel?.(reason);
       void reader?.cancel(reason);
     },
+  });
+}
+
+function sourceTextDeltas(source: string): string[] {
+  return source.split(/\r?\n\r?\n/).flatMap((event) => {
+    const dataLine = event.split(/\r?\n/).find((line) => line.startsWith("data: "));
+    if (!dataLine) return [];
+    try {
+      const payload = JSON.parse(dataLine.slice(6)) as Record<string, unknown>;
+      return payload.type === "text-delta" && typeof payload.delta === "string" ? [payload.delta] : [];
+    } catch {
+      return [];
+    }
   });
 }
