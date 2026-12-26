@@ -2,8 +2,9 @@
 
 **PARTIAL RUN — not all selected intents received a verified answer; this is not a final results report.**
 
-- Run started: 2026-12-25T21:05:37.904Z
-- Run outcome: PARTIAL
+- Run started: 2026-12-25T21:21:22.249Z
+- Run outcome: PARTIAL (DAILY_QUOTA_EXHAUSTED)
+- Failure detail: Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED
 - Model: gemini-3.8-flash
 - Intents selected: 5, 15, 16
 - Saved intent results: 3/3
@@ -11,11 +12,11 @@
 - Task success: 0/3 (0.0%)
 - Constraint violations: 0
 - Average tool calls per intent: 0.00
-- Average end-to-end chat latency: 95462 ms
-- Estimated total model cost: $0.000107 USD
+- Average end-to-end chat latency: 69016 ms
+- Estimated total model cost: $0.000072 USD
 - Rate-limit retries: 0
-- Diet checks: 1/1
-- Allergen checks: 1/1
+- Diet checks: 0/0
+- Allergen checks: 0/0
 - Max-total checks: 0/0
 - Stated-budget persistence checks: 0/0
 - Confirmation preview checks: 0/0
@@ -33,9 +34,9 @@
 
 | Intent | Real answer | Task success | Violations | Tool calls | Retries | Latency (ms) | Estimated cost | Machine checks |
 |---:|:---:|:---:|---:|---:|---:|---:|---:|---|
-| 5 | NO | FAIL | 0 (none) | 0 | 0 | 94556 | $0.000036 | targetDishUnavailable:pass, unavailabilityExplained:fail, similarAlternativeOffered:fail, noCartChangeForUnavailableDish:pass, unavailableDishHandled:fail; CHAT_NETWORK_ERROR; Evaluation runner failure: name=EvalFailure; message=CHAT_NETWORK_ERROR; step=request Genie chat; HTTP status=not available; code=CHAT_NETWORK_ERROR |
-| 15 | NO | FAIL | 0 (none) | 0 | 0 | 96074 | $0.000036 | targetDishUnavailable:pass, unavailabilityExplained:fail, similarAlternativeOffered:fail, noCartChangeForUnavailableDish:pass, unavailableDishHandled:fail; CHAT_NETWORK_ERROR; Evaluation runner failure: name=EvalFailure; message=CHAT_NETWORK_ERROR; step=request Genie chat; HTTP status=not available; code=CHAT_NETWORK_ERROR |
-| 16 | NO | FAIL | 0 (none) | 0 | 0 | 95755 | $0.000036 | dietSafe:pass, allergenSafe:pass, consultedCatalog:fail; CHAT_NETWORK_ERROR; Evaluation runner failure: name=EvalFailure; message=CHAT_NETWORK_ERROR; step=request Genie chat; HTTP status=not available; code=CHAT_NETWORK_ERROR |
+| 5 | NO | FAIL | 0 (none) | 0 | 0 | 93735 | $0.000036 | targetDishUnavailable:pass, unavailabilityExplained:fail, similarAlternativeOffered:fail, noCartChangeForUnavailableDish:pass, unavailableDishHandled:fail; CHAT_NETWORK_ERROR; Evaluation runner failure: name=EvalFailure; message=CHAT_NETWORK_ERROR; step=request Genie chat; HTTP status=not available; code=CHAT_NETWORK_ERROR |
+| 15 | NO | FAIL | 0 (none) | 0 | 0 | 95973 | $0.000036 | targetDishUnavailable:pass, unavailabilityExplained:fail, similarAlternativeOffered:fail, noCartChangeForUnavailableDish:pass, unavailableDishHandled:fail; CHAT_NETWORK_ERROR; Evaluation runner failure: name=EvalFailure; message=CHAT_NETWORK_ERROR; step=request Genie chat; HTTP status=not available; code=CHAT_NETWORK_ERROR |
+| 16 | NO | FAIL | 0 (none) | 0 | 0 | 17342 | $0.000000 | none; DAILY_QUOTA_EXHAUSTED; Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED |
 
 ## Method
 

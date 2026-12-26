@@ -28,6 +28,15 @@ import type { CartView } from "./services/commerce.js";
 type CommerceServices = ReturnType<typeof createCommerceServices>;
 type OrderServices = ReturnType<typeof createOrderServices>;
 
+const optionalSearchText = z.string().trim().max(100).nullable().optional()
+  .transform((value) => value || undefined);
+const optionalSearchNumber = z.number().finite().nonnegative().nullable().optional()
+  .transform((value) => value ?? undefined);
+const optionalSearchBoolean = z.preprocess(
+  (value) => value === null || value === "" ? undefined : value,
+  z.boolean().optional(),
+);
+
 export interface McpServices {
   commerce: CommerceServices;
   orders: OrderServices;
@@ -190,15 +199,17 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     {
       description: "Search open restaurants in the user's city. Dish searches return safe matching dishes and, when needed, ranked local dish suggestions. Cuisine filters restaurant cuisine only.",
       inputSchema: z.object({
-        cuisine: z.string().trim().min(1).max(100).optional(),
-        dishName: z.string().trim().min(1).max(100).optional(),
-        veg: z.boolean().optional(),
-        minPrice: z.number().finite().nonnegative().optional(),
-        maxPrice: z.number().finite().nonnegative().optional(),
-        minRating: z.number().finite().min(0).max(5).optional(),
-        maxSpiceLevel: z.number().int().min(0).max(5).optional(),
-        minSpiceLevel: z.number().int().min(0).max(5).optional(),
-        maxEtaMinutes: z.number().finite().nonnegative().optional(),
+        // Models sometimes emit an empty optional cuisine filter. The service
+        // treats it as omitted; accepting it here avoids rejecting the whole search.
+        cuisine: optionalSearchText,
+        dishName: optionalSearchText,
+        veg: optionalSearchBoolean,
+        minPrice: optionalSearchNumber,
+        maxPrice: optionalSearchNumber,
+        minRating: z.number().finite().min(0).max(5).nullable().optional().transform((value) => value ?? undefined),
+        maxSpiceLevel: z.number().int().min(0).max(5).nullable().optional().transform((value) => value ?? undefined),
+        minSpiceLevel: z.number().int().min(0).max(5).nullable().optional().transform((value) => value ?? undefined),
+        maxEtaMinutes: optionalSearchNumber,
       }).strict(),
       outputSchema: searchRestaurantsOutputSchema,
     },
@@ -213,8 +224,8 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
       description: "Get the safe menu for an open restaurant in the user's city.",
       inputSchema: z.object({
         restaurantId: z.string().min(1).max(100),
-        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
-        minSpiceLevel: z.number().int().min(0).max(5).optional(),
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).nullable().optional().transform((value) => value ?? undefined),
+        minSpiceLevel: z.number().int().min(0).max(5).nullable().optional().transform((value) => value ?? undefined),
       }).strict(),
       outputSchema: menuSchema,
     },
@@ -233,10 +244,10 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     {
       description: "Set a dish quantity in the user's cart; quantity zero removes the dish.",
       inputSchema: z.object({
-        restaurantId: z.string().min(1).max(100).optional(),
+        restaurantId: z.string().trim().max(100).nullable().optional().transform((value) => value || undefined),
         dishId: z.string().min(1).max(100),
         quantity: z.number().int().min(0),
-        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).nullable().optional().transform((value) => value ?? undefined),
       }).strict(),
       outputSchema: cartOutputSchema,
     },
@@ -273,7 +284,7 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
     {
       description: "Recheck the cart and create a time-limited confirmation for placing the order.",
       inputSchema: z.object({
-        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+        budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).nullable().optional().transform((value) => value ?? undefined),
       }).strict(),
       outputSchema: previewSchema,
     },
@@ -296,7 +307,7 @@ function registerTools(server: McpServer, userId: string, services: McpServices)
       description: "Place an order using a valid confirmation id returned by preview_order.",
       inputSchema: z.object({
         confirmationId: z.string().min(1).max(100),
-        highValueConfirmed: z.boolean().optional(),
+        highValueConfirmed: optionalSearchBoolean,
       }).strict(),
       outputSchema: orderSchema,
     },

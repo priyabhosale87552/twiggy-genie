@@ -36,27 +36,47 @@ const queryNumber = z.string()
   .regex(/^(?:\d+(?:\.\d*)?|\.\d+)$/)
   .transform(Number)
   .pipe(z.number().finite().nonnegative());
+const optionalQueryNumber = z.preprocess(
+  (value) => value === null || value === "" ? undefined : value,
+  queryNumber.optional(),
+);
+const optionalQueryText = z.preprocess(
+  (value) => value === null || value === "" ? undefined : value,
+  z.string().trim().min(1).max(100).optional(),
+);
+const optionalJsonNumber = z.preprocess(
+  (value) => value === null || value === "" ? undefined : value,
+  z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+);
+const optionalJsonBoolean = z.preprocess(
+  (value) => value === null || value === "" ? undefined : value,
+  z.boolean().optional(),
+);
 const restaurantSearchQuery = z.object({
-  cuisine: z.string().trim().min(1).max(100).optional(),
-  veg: z.enum(["true", "false"]).transform((value) => value === "true").optional(),
-  minPrice: queryNumber.optional(),
-  maxPrice: queryNumber.optional(),
-  minRating: queryNumber.pipe(z.number().min(0).max(5)).optional(),
-  maxEta: queryNumber.optional(),
-  spice: queryNumber.pipe(z.number().int().min(0).max(5)).optional(),
-  minSpice: queryNumber.pipe(z.number().int().min(0).max(5)).optional(),
-  dish: z.string().trim().min(1).max(100).optional(),
+  cuisine: optionalQueryText,
+  veg: z.preprocess((value) => value === null || value === "" ? undefined : value,
+    z.enum(["true", "false"]).transform((value) => value === "true").optional()),
+  minPrice: optionalQueryNumber,
+  maxPrice: optionalQueryNumber,
+  minRating: z.preprocess((value) => value === null || value === "" ? undefined : value,
+    queryNumber.pipe(z.number().min(0).max(5)).optional()),
+  maxEta: optionalQueryNumber,
+  spice: z.preprocess((value) => value === null || value === "" ? undefined : value,
+    queryNumber.pipe(z.number().int().min(0).max(5)).optional()),
+  minSpice: z.preprocess((value) => value === null || value === "" ? undefined : value,
+    queryNumber.pipe(z.number().int().min(0).max(5)).optional()),
+  dish: optionalQueryText,
 }).strict();
 const cartItemInput = z.object({
   dishId: z.string().trim().min(1).max(100),
   quantity: z.number().int().min(0),
 }).strict();
 const previewInput = z.object({
-  budgetLimit: z.number().int().min(0).max(MAX_BUDGET_LIMIT).optional(),
+  budgetLimit: optionalJsonNumber,
 }).strict();
 const placeOrderInput = z.object({
   confirmationId: z.string().trim().min(1).max(100),
-  highValueConfirmed: z.boolean().optional(),
+  highValueConfirmed: optionalJsonBoolean,
 }).strict();
 const idInput = z.string().trim().min(1).max(100);
 

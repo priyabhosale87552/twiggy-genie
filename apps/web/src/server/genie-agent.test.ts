@@ -10,6 +10,7 @@ import {
   type ServerToolActivity,
 } from "./genie-agent.js";
 import { previewAfterCartChange } from "./order-confirmation.js";
+import { trustedSearchFiltersFromUserMessages } from "./trusted-search-filters.js";
 
 const toolNames = [
   "search_restaurants",
@@ -281,7 +282,9 @@ describe("order approval enforcement with a fake model", () => {
     const ledger = new ApprovalLedger();
     ledger.setRequestBudgetLimit(300);
     const mcp = createMcpClient();
-    const tools = await createGenieTools(mcp, ledger);
+    const tools = await createGenieTools(mcp, ledger, undefined, trustedSearchFiltersFromUserMessages([
+      { role: "user", content: "mujhe paneer chahiye, 300 se kam" },
+    ]));
     const model = new MockLanguageModelV4({
       doStream: [
         toolCallStream("search_restaurants", { dishName: "paneer" }),
@@ -470,6 +473,41 @@ describe("model tool argument normalization", () => {
     await result.steps;
 
     expect(mcp.callTool).toHaveBeenCalledWith({ name: "search_restaurants", arguments: {} });
+  });
+
+  it("drops invented filters, retries an empty result once, and reports relaxed filters", async () => {
+    const mcp = createMcpClient();
+    mcp.callTool.mockResolvedValue({
+      structuredContent: { restaurants: [], matchingDishes: [], suggestions: [] },
+      content: [],
+    });
+    const ledger = new ApprovalLedger();
+    const activities: ServerToolActivity[] = [];
+    const tools = await createGenieTools(mcp, ledger, (activity) => activities.push(activity), {
+      minSpiceLevel: 3,
+    });
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("search_restaurants", {
+        cuisine: "", maxPrice: 5, minRating: 3, maxEtaMinutes: 60,
+        minSpiceLevel: 0, veg: false,
+      }),
+      textStream("I relaxed the filters and retried."),
+    ] });
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "order something spicy" }],
+      mcp, ledger, tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledTimes(2);
+    expect(mcp.callTool).toHaveBeenNthCalledWith(1, {
+      name: "search_restaurants", arguments: { minSpiceLevel: 3 },
+    });
+    expect(mcp.callTool).toHaveBeenNthCalledWith(2, {
+      name: "search_restaurants", arguments: { minSpiceLevel: 3 },
+    });
+    expect(activities.at(-1)?.relaxedFilters).toEqual(["veg", "maxPrice", "minRating", "maxEtaMinutes"]);
   });
 
   it.each([

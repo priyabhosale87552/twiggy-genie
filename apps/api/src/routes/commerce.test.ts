@@ -61,6 +61,11 @@ describe("authenticated REST commerce routes", () => {
       cuisine: "Indian", veg: true, minPrice: 100, maxPrice: 400, minRating: 4,
       maxEtaMinutes: 30, maxSpiceLevel: 2, dishName: "Paneer Tikka",
     });
+    const emptyCuisine = await request(app)
+      .get("/api/restaurants?cuisine=&maxPrice=&minRating=&maxEta=&spice=&dish=")
+      .set("Authorization", "Bearer token-a");
+    expect(emptyCuisine.status).toBe(200);
+    expect(commerce.searchRestaurants).toHaveBeenLastCalledWith("user-a", {});
     const invalid = await request(app)
       .get("/api/restaurants?spice=6")
       .set("Authorization", "Bearer token-a");

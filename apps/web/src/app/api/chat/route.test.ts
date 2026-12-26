@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   storedMessages: [] as unknown[],
   toolCalls: [] as Array<{ name: string; arguments: Record<string, unknown> }>,
   toolResult: undefined as unknown,
+  toolResults: [] as unknown[],
   skipToolActivity: false,
   omitTextDelta: false,
 }));
@@ -36,7 +37,7 @@ vi.mock("../../../server/mcp-client", () => ({
       connect: async () => {}, close: async () => {}, listTools: async () => ({ tools: [] }),
       callTool: async (input: { name: string; arguments: Record<string, unknown> }) => {
         mocks.toolCalls.push(input);
-        return mocks.toolResult ?? { structuredContent: { cart: { total: 120 } }, content: [] };
+        return mocks.toolResults.shift() as never ?? mocks.toolResult ?? { structuredContent: { cart: { total: 120 } }, content: [] };
       },
     },
     transport: {},
@@ -79,6 +80,7 @@ describe("chat route dish claim safety", () => {
     mocks.storedMessages = [];
     mocks.toolCalls = [];
     mocks.toolResult = undefined;
+    mocks.toolResults = [];
     mocks.skipToolActivity = false;
     mocks.omitTextDelta = false;
   });
@@ -251,6 +253,72 @@ describe("chat route dish claim safety", () => {
         body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text }),
       }));
       expect(mocks.toolCalls.some((call) => call.name === "search_restaurants")).toBe(true);
+    }
+  });
+
+  it("applies the user's spicy goal in code and shows no more than eight dishes", async () => {
+    mocks.skipToolActivity = true;
+    mocks.toolResults = [
+      { structuredContent: { restaurants: Array.from({ length: 4 }, (_, index) => ({ id: `R${index + 1}` })) }, content: [] },
+      ...Array.from({ length: 4 }, (_, restaurantIndex) => ({
+        structuredContent: {
+          restaurant: { id: `R${restaurantIndex + 1}`, name: `Restaurant ${restaurantIndex + 1}` },
+          dishes: Array.from({ length: 3 }, (_, dishIndex) => ({
+            id: `D${restaurantIndex}-${dishIndex}`, name: `Spicy dish ${restaurantIndex}-${dishIndex}`,
+            price: 180, spice_level: 3,
+          })),
+        }, content: [],
+      })),
+    ];
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order something spicy" }),
+    }));
+    const body = await response.text();
+
+    expect(mocks.toolCalls[0]).toEqual({ name: "search_restaurants", arguments: { minSpiceLevel: 3 } });
+    expect(mocks.toolCalls.filter((call) => call.name === "get_menu")).toHaveLength(4);
+    expect(body).toContain("Spicy dish 0-0");
+    const saved = mocks.savedAssistant.mock.calls.at(-1);
+    const choicesActivity = (saved?.[4] as Array<{ name: string; output?: { choices?: unknown[] } }>)
+      .find((activity) => activity.name === "dish_choices");
+    expect(choicesActivity?.output?.choices).toHaveLength(8);
+  });
+
+  it("asks which restaurant when the user only says menu", async () => {
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "menu" }),
+    }));
+    const body = await response.text();
+    expect(body).toContain("Which restaurant's menu would you like?");
+    expect(mocks.toolCalls).toHaveLength(0);
+  });
+
+  it("offers safe menu suggestions when Add my usual has no order history", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      hasHistory: false, mostOrderedDishes: [], mostOrderedRestaurants: [], usualDiet: null,
+      usualSpiceLevel: null, lastOrder: null, suggestion: null,
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    mocks.toolResults = [
+      { structuredContent: { restaurants: [{ id: "R1", name: "Cafe One" }] }, content: [] },
+      { structuredContent: { restaurant: { id: "R1", name: "Cafe One" }, dishes: [
+        { id: "D1", name: "Safe Paneer", price: 200, spice_level: 2 },
+      ] }, content: [] },
+    ];
+    try {
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "Add my usual" }),
+      }));
+      const body = await response.text();
+      expect(body).toContain("You don't have any order history yet");
+      expect(body).toContain("Safe Paneer");
+      expect(body).not.toContain("which dish");
+      expect(body).toContain("Want me to add one?");
+      expect(mocks.toolCalls.some((call) => call.name === "add_to_cart")).toBe(false);
+    } finally {
+      fetchMock.mockRestore();
     }
   });
 

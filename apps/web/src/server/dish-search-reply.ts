@@ -42,17 +42,18 @@ export function dishUnavailableReply(activities: readonly ServerToolActivity[]):
 
 export function explicitDishSearchTerm(message: string): string | null {
   const source = message.toLocaleLowerCase().trim();
-  const hasCommand = /^(?:please\s+)?(?:order|get me|i want|add)\s+/i.test(source);
+  const hasCommand = /^(?:please\s+)?(?:order|get me|i want|add|mujhe)\s+/i.test(source);
   let query = source
-    .replace(/^(?:please\s+)?(?:order|get me|i want|add)\s+/i, "")
+    .replace(/^(?:please\s+)?(?:order|get me|i want|add|mujhe)\s+/i, "")
     .replace(/^(?:show(?: me)?|find|search for|recommend|suggest)\s+/i, "")
     .replace(/^\d+\s+/, "")
     .replace(/\s+for\s+(?:the\s+)?(?:office|team|family|me|two|three|four|five|\d+)(?:\s+people)?\b.*$/i, "")
+    .replace(/\bchahiye\b.*$/i, "")
     .replace(/\b(?:please|for me|a|an|some)\b/g, " ")
     .replace(/[^\p{L}\p{N}\s-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  if (!query || /\b(?:something|anything|whatever|nice|good|lunch|dinner|breakfast)\b/.test(query)) return null;
+  if (!query || /\b(?:something|anything|whatever|nice|good|kuch|bhi|accha|acha|lunch|dinner|breakfast)\b/.test(query)) return null;
   if (!hasCommand && !/\b(?:biryani|paneer|dosa|idli|vada|pav|bhature|chole|laddu|ladoo|jalebi|samosa|tikka|kebab|curry|rice|noodle|pasta|pizza|burger|sandwich|wrap|soup|salad|prawn|shrimp|fish|chicken|mutton|egg|dal|paratha|roti|naan|chaat)\b/.test(query)) return null;
   query = query.replace(/\b([a-z]{4,})ies\b/g, "$1y").replace(/\b([a-z]{4,})s\b/g, "$1");
   return query.length > 1 && query.length <= 100 ? query : null;

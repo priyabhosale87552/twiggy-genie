@@ -37,6 +37,7 @@ import { dishUnavailableReply, explicitDishSearchTerm, hasConcreteCatalogGoal } 
 import { extractRequestedQuantity } from "../../../server/hinglish";
 import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../server/dish-choices";
 import { selectOrderCandidate, shouldCompleteOrderRequest } from "../../../server/order-intent";
+import { trustedSearchFiltersFromUserMessages } from "../../../server/trusted-search-filters";
 import {
   preferenceMemoryMessage,
   preferenceMemoryUnavailableMessage,
@@ -105,6 +106,7 @@ export async function POST(request: Request): Promise<Response> {
   const { chatId, text } = parsedBody.request;
   const normalizedText = normalizeHindiText(text);
   let preferenceMemoryLookupFailed = false;
+  let preferenceMemoryHasNoHistory = false;
   let close: (() => Promise<void>) | undefined;
   try {
     const storedChat = await loadPersistedChat(apiUrl, token, chatId);
@@ -114,6 +116,10 @@ export async function POST(request: Request): Promise<Response> {
 
     const storedMessages = storedChat.messages;
     const isNewChat = storedMessages.length === 0;
+    const trustedSearchFilters = trustedSearchFiltersFromUserMessages([
+      ...storedMessages.map((message) => ({ role: message.role, content: message.content })),
+      { role: "user", content: text },
+    ]);
     const budgetLimits = [
       storedChat.chat.requestBudgetLimit,
       historicalBudgetLimit(storedMessages),
@@ -215,6 +221,12 @@ export async function POST(request: Request): Promise<Response> {
       return clarificationStreamResponse(clarification);
     }
 
+    if (/^\s*menu\s*[.!?]*\s*$/i.test(normalizedText)) {
+      const reply = "Which restaurant's menu would you like? I can also show nearby restaurants.";
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+      return clarificationStreamResponse(reply);
+    }
+
     const messages: ModelMessage[] = storedMessages
       .filter((message) => message.content.trim().length > 0)
       .map((message) =>
@@ -234,6 +246,7 @@ export async function POST(request: Request): Promise<Response> {
         const memoryResult: unknown = await memoryResponse.json();
         const memory = preferenceMemorySchema.safeParse(memoryResult);
         if (!memory.success) throw new Error("Memory response was invalid.");
+        preferenceMemoryHasNoHistory = !memory.data.hasHistory;
         messages.unshift(preferenceMemoryMessage(memory.data, text, isNewChat));
       } catch (error) {
         preferenceMemoryLookupFailed = true;
@@ -257,9 +270,39 @@ export async function POST(request: Request): Promise<Response> {
     };
     await client.connect(transport);
     const toolActivity: ServerToolActivity[] = [];
+    if (preferenceMemoryHasNoHistory) {
+      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
+      const searchOutput = resultForActivity(searchResult);
+      toolActivity.push({ callId: crypto.randomUUID(), name: "search_restaurants", input: {}, output: searchOutput });
+      const restaurants = typeof searchOutput === "object" && searchOutput !== null &&
+        "restaurants" in searchOutput && Array.isArray(searchOutput.restaurants)
+        ? searchOutput.restaurants
+        : [];
+      const menuActivities = await Promise.all(restaurants.slice(0, 4).flatMap((restaurant) =>
+        typeof restaurant === "object" && restaurant !== null && "id" in restaurant && typeof restaurant.id === "string"
+          ? [mcp.callTool({ name: "get_menu", arguments: { restaurantId: restaurant.id } }).then((result) => ({
+              callId: crypto.randomUUID(),
+              name: "get_menu",
+              input: { restaurantId: restaurant.id },
+              output: resultForActivity(result),
+            } satisfies ServerToolActivity))]
+          : [],
+      ));
+      toolActivity.push(...menuActivities);
+      const choices = buildDishChoices(toolActivity).slice(0, 8);
+      if (choices.length > 0) {
+        toolActivity.push({ callId: crypto.randomUUID(), name: "dish_choices", input: {}, output: { choices } });
+      }
+      const reply = choices.length > 0
+        ? dishChoicesReply(choices, "You don't have any order history yet. Here are some safe suggestions:")
+          .replace(/Which would you like\?$/, "Want me to add one?")
+        : "You don't have any order history yet, and I couldn't find safe suggestions right now.";
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, toolActivity);
+      return clarificationStreamResponse(reply);
+    }
     const explicitDish = explicitDishSearchTerm(normalizedText);
     if (explicitDish) {
-      const searchInput = { dishName: explicitDish };
+      const searchInput = { ...trustedSearchFilters, dishName: explicitDish };
       const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
       toolActivity.push({
         callId: crypto.randomUUID(),
@@ -268,12 +311,13 @@ export async function POST(request: Request): Promise<Response> {
         output: resultForActivity(searchResult),
       });
     } else if (hasConcreteCatalogGoal(normalizedText)) {
-      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
+      const searchInput: Record<string, unknown> = { ...trustedSearchFilters };
+      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
       const searchOutput = resultForActivity(searchResult);
       toolActivity.push({
         callId: crypto.randomUUID(),
         name: "search_restaurants",
-        input: {},
+        input: searchInput,
         output: searchOutput,
       });
       if (typeof searchOutput === "object" && searchOutput !== null &&
@@ -284,7 +328,11 @@ export async function POST(request: Request): Promise<Response> {
         );
         const menuActivities = await Promise.all(restaurantIds.map(async (restaurantId) => {
           const input = { restaurantId };
-          const menuResult = await mcp.callTool({ name: "get_menu", arguments: input });
+          const menuResult = await mcp.callTool({ name: "get_menu", arguments: {
+            ...input,
+            ...(trustedSearchFilters.minSpiceLevel === undefined ? {} : { minSpiceLevel: trustedSearchFilters.minSpiceLevel }),
+            ...(trustedSearchFilters.maxPrice === undefined ? {} : { budgetLimit: trustedSearchFilters.maxPrice }),
+          } });
           return { callId: crypto.randomUUID(), name: "get_menu", input, output: resultForActivity(menuResult) } satisfies ServerToolActivity;
         }));
         toolActivity.push(...menuActivities);
@@ -293,7 +341,7 @@ export async function POST(request: Request): Promise<Response> {
     let safeAssistantText = "";
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
-    });
+    }, trustedSearchFilters);
     const model = createGenieLanguageModel(modelConfiguration);
     const result = await streamGenieTurn({
       model,
@@ -314,15 +362,16 @@ export async function POST(request: Request): Promise<Response> {
             "suggestions" in activity.output && Array.isArray(activity.output.suggestions),
           );
           if (noMatchSearch && typeof noMatchSearch.output === "object" && noMatchSearch.output !== null) {
-            const suggestions = noMatchSearch.output.suggestions as unknown[];
+            const noMatchOutput = noMatchSearch.output as Record<string, unknown>;
+            const suggestions = noMatchOutput.suggestions as unknown[];
             let restaurantIds = suggestions.slice(0, 3).flatMap((suggestion) =>
               typeof suggestion === "object" && suggestion !== null &&
               "restaurantId" in suggestion && typeof suggestion.restaurantId === "string"
                 ? [suggestion.restaurantId]
                 : [],
             );
-            const hasFamilySuggestions = typeof noMatchSearch.output.message === "string" &&
-              noMatchSearch.output.message.toLocaleLowerCase().includes("same family") && suggestions.length > 0;
+            const hasFamilySuggestions = typeof noMatchOutput.message === "string" &&
+              noMatchOutput.message.toLocaleLowerCase().includes("same family") && suggestions.length > 0;
             if (!hasFamilySuggestions) {
               const broadResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
               const broadOutput = resultForActivity(broadResult);
@@ -384,11 +433,21 @@ export async function POST(request: Request): Promise<Response> {
             console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
           }
           const noMatchReply = dishUnavailableReply(toolActivity);
-          const choices = buildDishChoices(toolActivity);
+          const choices = buildDishChoices(toolActivity).slice(0, 8);
           const hasCartAdd = toolActivity.some((activity) => activity.name === "add_to_cart");
           const failedAdd = toolActivity.find((activity) =>
             activity.name === "add_to_cart" && activityError(activity.output),
           );
+          const relaxedFilters = toolActivity.find((activity) =>
+            activity.name === "search_restaurants" && activity.relaxedFilters?.length,
+          )?.relaxedFilters ?? [];
+          const relaxedNames: Record<string, string> = {
+            cuisine: "cuisine", maxPrice: "price", minPrice: "minimum price", minRating: "rating",
+            maxEtaMinutes: "ETA", minSpiceLevel: "minimum spice", maxSpiceLevel: "maximum spice", veg: "diet",
+          };
+          const relaxedNote = relaxedFilters.length > 0
+            ? `I ignored unrequested ${relaxedFilters.map((key) => relaxedNames[key] ?? key).join(", ")} filters and retried the search. `
+            : "";
           const listReply = choices.length > 0 && !hasCartAdd
             ? dishChoicesReply(choices, noMatchReply ?? "Here are safe available options:")
             : null;
@@ -406,9 +465,9 @@ export async function POST(request: Request): Promise<Response> {
           const finalReply = generatedReply.trim().length > 0
             ? generatedReply
             : "I couldn't complete that search. Please try again with a dish or food preference.";
-          safeAssistantText = preferenceMemoryLookupFailed
+          safeAssistantText = `${relaxedNote}${preferenceMemoryLookupFailed
             ? `I couldn't load your history right now.\n\n${finalReply}`
-            : finalReply;
+            : finalReply}`;
           await saveAssistantChatMessage(
             apiUrl,
             token,

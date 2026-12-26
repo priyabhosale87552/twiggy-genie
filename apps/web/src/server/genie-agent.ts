@@ -13,6 +13,7 @@ import {
 } from "./approval-ledger.js";
 import { logRedactedError } from "./redacted-error";
 import { replyStyleInstruction } from "./hinglish";
+import { sanitizeModelSearchFilters, type TrustedSearchFilters } from "./trusted-search-filters";
 
 export interface McpToolResult {
   isError?: boolean;
@@ -34,6 +35,7 @@ export interface ServerToolActivity {
   name: string;
   input: unknown;
   output: unknown;
+  relaxedFilters?: string[];
 }
 
 const searchInput = z.object({
@@ -156,6 +158,7 @@ export async function createGenieTools(
   mcp: GenieMcpClient,
   ledger: ApprovalLedger,
   onToolActivity?: (activity: ServerToolActivity) => void,
+  trustedSearchFilters: TrustedSearchFilters = {},
 ) {
   const available = new Set((await mcp.listTools()).tools.map((item) => item.name));
   const missing = requiredToolNames.filter((name) => !available.has(name));
@@ -174,14 +177,16 @@ export async function createGenieTools(
   async function call(
     name: string,
     args: Record<string, unknown>,
+    droppedSearchFilters: string[] = [],
   ): Promise<unknown> {
     return serialize(async () => {
-      function recordActivity(output: unknown): void {
+      function recordActivity(output: unknown, relaxedFilters?: string[]): void {
         onToolActivity?.({
           callId: randomUUID(),
           name,
           input: args,
           output,
+          ...(relaxedFilters?.length ? { relaxedFilters } : {}),
         });
       }
 
@@ -258,8 +263,18 @@ export async function createGenieTools(
         : requestBudget !== null && (name === "add_to_cart" || name === "preview_order")
           ? { ...withRequestSpice, budgetLimit: requestBudget }
           : withRequestSpice;
-      const result = await mcp.callTool({ name, arguments: serviceArgs });
-      const output = mcpResultForModel(result);
+      let result = await mcp.callTool({ name, arguments: serviceArgs });
+      let output = mcpResultForModel(result);
+      if (name === "search_restaurants" && droppedSearchFilters.length > 0 &&
+          !result.isError && isRecord(output) &&
+          Array.isArray(output.restaurants) && output.restaurants.length === 0 &&
+          Array.isArray(output.matchingDishes) && output.matchingDishes.length === 0 &&
+          Array.isArray(output.suggestions) && output.suggestions.length === 0) {
+        result = await mcp.callTool({ name, arguments: serviceArgs });
+        output = mcpResultForModel(result);
+        recordActivity(output, droppedSearchFilters);
+        return output;
+      }
       if (result.isError) {
         if (name === "add_to_cart") {
           failedAddReason = isRecord(output) && typeof output.error === "string"
@@ -292,7 +307,10 @@ export async function createGenieTools(
     search_restaurants: tool({
       description: "Search the user's city for open restaurants matching cuisine, price, rating, veg, spice, and ETA filters.",
       inputSchema: searchInput,
-      execute: (args) => call("search_restaurants", normalizeSearchInput(args)),
+      execute: (args) => {
+        const sanitized = sanitizeModelSearchFilters(args, trustedSearchFilters);
+        return call("search_restaurants", normalizeSearchInput(sanitized.filters), sanitized.dropped);
+      },
     }),
     get_menu: tool({
       description: "Get the safe menu for an open restaurant.",

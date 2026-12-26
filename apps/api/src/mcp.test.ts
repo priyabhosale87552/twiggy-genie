@@ -280,6 +280,17 @@ describe("MCP Streamable HTTP endpoint", () => {
     expect(search.structuredContent).toMatchObject({
       restaurants: [{ id: "R001", eta_minutes: 20 }],
     });
+    const emptyCuisineSearch = await client.callTool({
+      name: "search_restaurants",
+      arguments: {
+        cuisine: "", dishName: "", veg: null, minPrice: null, maxPrice: null,
+        minRating: null, maxSpiceLevel: null, minSpiceLevel: null, maxEtaMinutes: null,
+      },
+    });
+    expect(emptyCuisineSearch.isError).not.toBe(true);
+    expect(emptyCuisineSearch.structuredContent).toMatchObject({
+      restaurants: [{ id: "R001" }],
+    });
     const dishSearch = await client.callTool({
       name: "search_restaurants",
       arguments: { dishName: "Mysore Masala Dosa" },
