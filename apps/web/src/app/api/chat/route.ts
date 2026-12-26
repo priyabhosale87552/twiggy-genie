@@ -39,8 +39,8 @@ import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../s
 import { selectOrderCandidate, shouldCompleteOrderRequest } from "../../../server/order-intent";
 import { trustedSearchFiltersFromUserMessages } from "../../../server/trusted-search-filters";
 import {
-  preferenceMemoryMessage,
-  preferenceMemoryUnavailableMessage,
+  preferenceMemoryContext,
+  preferenceMemoryInstruction,
   shouldLoadPreferenceMemory,
 } from "../../../server/preference-memory-context";
 
@@ -107,6 +107,8 @@ export async function POST(request: Request): Promise<Response> {
   const normalizedText = normalizeHindiText(text);
   let preferenceMemoryLookupFailed = false;
   let preferenceMemoryHasNoHistory = false;
+  let preferenceMemoryData: string | undefined;
+  let preferenceMemoryPromptInstruction: string | undefined;
   let close: (() => Promise<void>) | undefined;
   try {
     const storedChat = await loadPersistedChat(apiUrl, token, chatId);
@@ -247,11 +249,11 @@ export async function POST(request: Request): Promise<Response> {
         const memory = preferenceMemorySchema.safeParse(memoryResult);
         if (!memory.success) throw new Error("Memory response was invalid.");
         preferenceMemoryHasNoHistory = !memory.data.hasHistory;
-        messages.unshift(preferenceMemoryMessage(memory.data, text, isNewChat));
+        preferenceMemoryData = preferenceMemoryContext(memory.data);
+        preferenceMemoryPromptInstruction = preferenceMemoryInstruction(text);
       } catch (error) {
         preferenceMemoryLookupFailed = true;
         logRedactedError("preference memory lookup", error, [token, apiUrl]);
-        messages.unshift(preferenceMemoryUnavailableMessage());
       }
     }
 
@@ -351,6 +353,8 @@ export async function POST(request: Request): Promise<Response> {
       redactionSecrets: [token],
       tools,
       replyStyleText: text,
+      preferenceMemoryData,
+      preferenceMemoryInstruction: preferenceMemoryPromptInstruction,
       onTurnFinish: async ({ text: assistantText }) => {
         try {
           const existingAdd = toolActivity.some((activity) => activity.name === "add_to_cart");

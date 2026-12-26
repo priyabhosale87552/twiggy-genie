@@ -18,7 +18,10 @@ export function redactErrorMessage(error: unknown, secrets: readonly string[] = 
   }
 
   return message
-    .replace(/\b[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_API_KEY]")
+    // Long alphabetic words can be useful error names (for example
+    // InvalidPromptConfiguration). Require a digit for generic key matching;
+    // provider keys such as Google and Groq keys contain digits as well.
+    .replace(/\b(?=[A-Za-z0-9_-]{20,}\b)(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+\b/g, "[REDACTED_API_KEY]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [REDACTED]")
     .replace(/([?&](?:key|api[_-]?key|token|access[_-]?token|authorization)=)[^&\s]+/gi, "$1[REDACTED]")
     .replace(/\b((?:api[_-]?key|authorization|access[_-]?token|password|secret|token)\s*[:=]\s*["']?)[^,\s"'&}]+/gi, "$1[REDACTED]")

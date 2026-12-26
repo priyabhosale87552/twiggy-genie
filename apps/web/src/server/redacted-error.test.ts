@@ -18,4 +18,11 @@ describe("redacted server errors", () => {
     expect(result).not.toContain("Bearer opaque-user-token");
     expect(result).toContain("key=[REDACTED]");
   });
+
+  it("keeps long alphabetic error names readable while redacting key-shaped values", () => {
+    const result = redactErrorMessage(new Error("InvalidPromptConfiguration; credential ABCDEFGHIJKLMNOPQRST1234"));
+
+    expect(result).toContain("InvalidPromptConfiguration");
+    expect(result).toContain("credential [REDACTED_API_KEY]");
+  });
 });
