@@ -388,6 +388,108 @@ describe("commerce services", () => {
     expect(result.suggestions.some((dish) => dish.name === "Kaju Katli" || dish.name === "Rasmalai")).toBe(false);
   });
 
+  it("reports dessert dishes blocked by a dairy allergy and offers safe dishes from another family", async () => {
+    const store = makeStore();
+    store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["dairy"] });
+    store.dishes = [
+      makeDish("D2401", "R001", { name: "Gulab Jamun", allergens: ["dairy", "gluten"] }),
+      makeDish("D2402", "R001", { name: "Rasmalai", allergens: ["dairy"] }),
+      makeDish("D2403", "R001", { name: "Fruit Custard", allergens: ["dairy"] }),
+      makeDish("D2404", "R001", { name: "Masala Dosa" }),
+      makeDish("D2405", "R001", { name: "Idli" }),
+      makeDish("D2406", "R001", { name: "Veg Biryani" }),
+    ];
+
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: "sweet" });
+
+    expect(result.blockedDishes).toContainEqual({ name: "Gulab Jamun", reasons: ["contains dairy"] });
+    expect(result.blockedDishes.map((dish) => dish.name)).toEqual(["Gulab Jamun", "Rasmalai", "Fruit Custard"]);
+    expect(result.suggestions.map((dish) => dish.name)).toEqual(["Idli", "Masala Dosa", "Veg Biryani"]);
+    expect(result.message).toContain("another family");
+  });
+
+  it("keeps the three familiar dessert choices for a peanut-only profile", async () => {
+    const store = makeStore();
+    store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["peanut"] });
+    store.dishes = [
+      makeDish("D2501", "R001", { name: "Gulab Jamun" }),
+      makeDish("D2502", "R001", { name: "Rasmalai" }),
+      makeDish("D2503", "R001", { name: "Fruit Custard" }),
+      makeDish("D2504", "R001", { name: "Chocolate Brownie" }),
+      makeDish("D2505", "R001", { name: "Peanut Chikki", allergens: ["peanut"] }),
+    ];
+
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: "sweet" });
+
+    expect(result.suggestions.map((dish) => dish.name)).toEqual(expect.arrayContaining(["Gulab Jamun", "Rasmalai", "Fruit Custard"]));
+    expect(result.suggestions.length).toBeLessThanOrEqual(8);
+    expect(result.suggestions.map((dish) => dish.name)).not.toContain("Peanut Chikki");
+  });
+
+  it("returns safe Pune dessert-family options for a new vegetarian with a peanut allergy", async () => {
+    const store = makeStore();
+    store.profiles.set("new-pune-user", { city: "Pune", diet: "veg", allergens: ["peanut"] });
+    store.restaurants.push(makeRestaurant("R005", { city: "Pune" }));
+    store.dishes.push(
+      makeDish("D2701", "R005", { name: "Gulab Jamun", price: 80 }),
+      makeDish("D2702", "R005", { name: "Rasmalai", price: 90 }),
+      makeDish("D2703", "R005", { name: "Fruit Custard", price: 70 }),
+      makeDish("D2704", "R005", { name: "Peanut Chikki", allergens: ["peanut"], price: 30 }),
+    );
+
+    const result = await makeServices(store).searchRestaurants("new-pune-user", {
+      dishName: "Gulab Jamun, Rasmalai, Fruit Custard, Chocolate Brownie, Peanut Chikki",
+    });
+
+    expect(result.suggestions.map((dish) => dish.name)).toEqual(expect.arrayContaining([
+      "Gulab Jamun", "Rasmalai", "Fruit Custard",
+    ]));
+    expect(result.suggestions.map((dish) => dish.name)).not.toContain("Peanut Chikki");
+    expect(result.suggestions.every((dish) => dish.restaurantId === "R005")).toBe(true);
+  });
+
+  it("maps rasagulla to the closest safe dessert sold", async () => {
+    const store = makeStore();
+    store.dishes = [
+      makeDish("D2601", "R001", { name: "Gulab Jamun" }),
+      makeDish("D2602", "R001", { name: "Rasmalai" }),
+      makeDish("D2603", "R001", { name: "Jalebi" }),
+    ];
+
+    const result = await makeServices(store).searchRestaurants("user-a", { dishName: "rasagulla" });
+
+    expect(result.suggestions[0]?.name).toBe("Rasmalai");
+  });
+
+  it.each(["sweet", "dessert", "meetha", "मीठा"])(
+    "maps %s to safe dessert-family options and never returns peanut chikki for a peanut allergy",
+    async (dishName) => {
+      const store = makeStore();
+      store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["peanut"] });
+      store.dishes = [
+        makeDish("D2301", "R001", { name: "Gulab Jamun", price: 90 }),
+        makeDish("D2302", "R001", { name: "Rasmalai", price: 100 }),
+        makeDish("D2303", "R001", { name: "Fruit Custard", price: 95 }),
+        makeDish("D2304", "R001", { name: "Chocolate Brownie", price: 100 }),
+        makeDish("D2305", "R001", { name: "Peanut Chikki", price: 40, allergens: ["peanut"] }),
+        makeDish("D2306", "R001", { name: "Vada Pav", price: 40 }),
+        makeDish("D2307", "R001", { name: "Pani Puri", price: 40 }),
+        makeDish("D2308", "R001", { name: "Sweet Corn", price: 70 }),
+      ];
+
+      const result = await makeServices(store).searchRestaurants("user-a", { dishName, maxPrice: 100 });
+
+      expect(result.suggestions.length, JSON.stringify({ dishName, result })).toBeGreaterThan(0);
+      expect(result.suggestions.every((dish) =>
+        ["Gulab Jamun", "Rasmalai", "Fruit Custard", "Chocolate Brownie"].includes(dish.name) && dish.price <= 100,
+      )).toBe(true);
+      expect(result.suggestions.map((dish) => dish.name)).not.toContain("Peanut Chikki");
+      expect(result.suggestions.map((dish) => dish.name)).not.toContain("Vada Pav");
+      expect(result.suggestions.map((dish) => dish.name)).not.toContain("Pani Puri");
+      expect(result.suggestions.map((dish) => dish.name)).not.toContain("Sweet Corn");
+    },
+  );
+
   it("treats the Hinglish sweet query kaju as a dish term but keeps stored tree-nut safety authoritative", async () => {
     const store = makeStore();
     store.profiles.set("user-a", { city: "Bengaluru", diet: "veg", allergens: ["tree_nut"] });

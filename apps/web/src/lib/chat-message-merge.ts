@@ -16,17 +16,28 @@ export function mergeVisibleChatMessages<T extends MergeableChatMessage>(
   visible: readonly T[],
   history: readonly T[],
 ): T[] {
-  const merged = [...history];
-  for (const message of visible) {
-    const sameId = merged.findIndex((candidate) => candidate.id === message.id);
-    const sameSavedAssistant = message.role === "assistant"
-      ? merged.findIndex((candidate) =>
-        candidate.role === "assistant" && textOf(candidate) === textOf(message) && textOf(message).length > 0,
-      )
-      : -1;
-    const existingIndex = sameId >= 0 ? sameId : sameSavedAssistant;
-    if (existingIndex >= 0) merged[existingIndex] = message;
-    else merged.push(message);
+  const usedVisible = new Set<number>();
+  const merged: T[] = [];
+  for (const saved of history) {
+    let matchIndex = visible.findIndex((candidate, index) =>
+      !usedVisible.has(index) && candidate.id === saved.id,
+    );
+    if (matchIndex < 0) {
+      matchIndex = visible.findIndex((candidate, index) =>
+        !usedVisible.has(index) && candidate.role === saved.role && textOf(candidate) === textOf(saved),
+      );
+    }
+    if (matchIndex >= 0) {
+      usedVisible.add(matchIndex);
+      merged.push(visible[matchIndex]!);
+    } else {
+      merged.push(saved);
+    }
   }
+  // A stream can be ahead of the persisted history response. Keep those
+  // pending items, in their original client order, after the saved prefix.
+  visible.forEach((message, index) => {
+    if (!usedVisible.has(index)) merged.push(message);
+  });
   return merged;
 }

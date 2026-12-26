@@ -162,11 +162,23 @@ const searchRestaurantsOutputSchema = fromJsonSchema<RestaurantSearchResponse>({
         additionalProperties: false,
       },
     },
+    blockedDishes: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          reasons: { type: "array", items: { type: "string" } },
+        },
+        required: ["name", "reasons"],
+        additionalProperties: false,
+      },
+    },
     dishSearchStatus: { type: "string", enum: ["not_requested", "matched", "near_matches", "no_match"] },
     hasNearMatches: { type: "boolean" },
     message: { anyOf: [{ type: "string" }, { type: "null" }] },
   },
-  required: ["restaurants", "matchingDishes", "suggestions", "dishSearchStatus", "hasNearMatches", "message"],
+  required: ["restaurants", "matchingDishes", "suggestions", "blockedDishes", "dishSearchStatus", "hasNearMatches", "message"],
   additionalProperties: false,
 });
 

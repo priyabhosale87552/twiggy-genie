@@ -8,7 +8,8 @@ const choices = [
 
 describe("explicit order completion", () => {
   it("only completes direct order requests when the requested dish is available", () => {
-    expect(shouldCompleteOrderRequest("get me a light jain lunch", false)).toBe(true);
+    expect(shouldCompleteOrderRequest("get me a light jain lunch", false)).toBe(false);
+    expect(shouldCompleteOrderRequest("order Kadai Paneer", false)).toBe(true);
     expect(shouldCompleteOrderRequest("order something spicy", false)).toBe(false);
     expect(shouldCompleteOrderRequest("order paneer biryani", true)).toBe(false);
     expect(shouldCompleteOrderRequest("show me options", false)).toBe(false);

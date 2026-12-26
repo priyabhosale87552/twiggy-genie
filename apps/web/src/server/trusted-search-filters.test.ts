@@ -33,4 +33,14 @@ describe("trusted search filters", () => {
       maxEtaMinutes: 25, minSpiceLevel: 3,
     });
   });
+
+  it("does not carry an earlier dish name into a new vague turn", () => {
+    const filters = trustedSearchFiltersFromUserMessages([
+      { role: "user", content: "order Kadai Paneer" },
+      { role: "assistant", content: "Here are Kadai Paneer options. Which one?" },
+      { role: "user", content: "something sweet" },
+    ]);
+
+    expect(filters).not.toHaveProperty("dishName");
+  });
 });

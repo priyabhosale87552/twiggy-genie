@@ -5,6 +5,7 @@ export interface DishChoice {
   restaurantName: string;
   name: string;
   price: number;
+  etaMinutes?: number;
   spiceLevel?: number;
 }
 
@@ -25,8 +26,10 @@ function fromCandidate(value: unknown, restaurant?: Record<string, unknown>): Om
       typeof restaurantName !== "string" || typeof value.name !== "string" ||
       typeof value.price !== "number" || !Number.isFinite(value.price)) return null;
   const spiceLevel = value.spiceLevel ?? value.spice_level;
+  const etaMinutes = value.etaMinutes ?? value.eta_minutes;
   return {
     dishId, restaurantId, restaurantName, name: value.name, price: value.price,
+    ...(typeof etaMinutes === "number" && Number.isFinite(etaMinutes) ? { etaMinutes } : {}),
     ...(typeof spiceLevel === "number" ? { spiceLevel } : {}),
   };
 }
@@ -35,6 +38,16 @@ export function buildDishChoices(
   activities: readonly { name: string; output: unknown }[],
 ): DishChoice[] {
   const choices: Omit<DishChoice, "position">[] = [];
+  const restaurantEta = new Map<string, number>();
+  for (const activity of activities) {
+    if (activity.name !== "search_restaurants" || !isRecord(activity.output) || !Array.isArray(activity.output.restaurants)) continue;
+    for (const restaurant of activity.output.restaurants) {
+      if (isRecord(restaurant) && typeof restaurant.id === "string" &&
+          typeof restaurant.eta_minutes === "number" && Number.isFinite(restaurant.eta_minutes)) {
+        restaurantEta.set(restaurant.id, restaurant.eta_minutes);
+      }
+    }
+  }
   for (const activity of activities) {
     if (isRecord(activity.output) && activity.output.error) continue;
     if (activity.name === "get_menu" && isRecord(activity.output)) {
@@ -42,7 +55,12 @@ export function buildDishChoices(
       if (Array.isArray(activity.output.dishes)) {
         for (const item of activity.output.dishes) {
           const choice = fromCandidate(item, restaurant);
-          if (choice) choices.push(choice);
+          if (choice) choices.push({
+            ...choice,
+            ...(choice.etaMinutes === undefined && restaurantEta.has(choice.restaurantId)
+              ? { etaMinutes: restaurantEta.get(choice.restaurantId)! }
+              : {}),
+          });
         }
       }
     } else if (activity.name === "search_restaurants" && isRecord(activity.output)) {
@@ -57,7 +75,10 @@ export function buildDishChoices(
       }
     }
   }
-  const unique = [...new Map(choices.map((choice) => [choice.dishId, choice])).values()];
+  const unique = [...new Map(choices.map((choice) => [choice.dishId, choice])).values()]
+    .sort((left, right) => left.price - right.price ||
+      (left.etaMinutes ?? Number.POSITIVE_INFINITY) - (right.etaMinutes ?? Number.POSITIVE_INFINITY) ||
+      left.name.localeCompare(right.name));
   return unique.map((choice, index) => ({ ...choice, position: index + 1 }));
 }
 
@@ -69,6 +90,7 @@ export function lastDishChoices(messages: readonly ChoiceMessage[]): DishChoice[
         isRecord(item) && Number.isInteger(item.position) && typeof item.dishId === "string" &&
         typeof item.restaurantId === "string" && typeof item.restaurantName === "string" &&
         typeof item.name === "string" && typeof item.price === "number" &&
+        (item.etaMinutes === undefined || typeof item.etaMinutes === "number") &&
         (item.spiceLevel === undefined || typeof item.spiceLevel === "number"),
       );
     }
@@ -84,6 +106,16 @@ export type DishChoiceResolution =
 export function resolveDishChoice(message: string, choices: readonly DishChoice[]): DishChoiceResolution {
   if (choices.length === 0) return { status: "not_a_choice" };
   const text = message.trim().toLocaleLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  const normalizedName = (value: string) => value.trim().toLocaleLowerCase()
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const pastedLine = normalizedName(message);
+  const namedChoices = choices.filter((choice) => {
+    const name = normalizedName(choice.name);
+    return pastedLine === name || pastedLine.startsWith(`${name} `) ||
+      pastedLine.startsWith(`${choice.position} ${name} `);
+  });
+  if (namedChoices.length === 1) return { status: "selected", choices: namedChoices };
+  if (namedChoices.length > 1) return { status: "ask_again" };
   let positions: number[] | null = null;
   if (/^\d+(?:\s*(?:,|&|and|aur)\s*\d+)*[.!]?$/i.test(text)) {
     positions = (text.match(/\d+/g) ?? []).map(Number);

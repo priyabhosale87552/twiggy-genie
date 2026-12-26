@@ -15,6 +15,7 @@ import { logRedactedError } from "./redacted-error";
 import { replyStyleInstruction } from "./hinglish";
 import { sanitizeModelSearchFilters, type TrustedSearchFilters } from "./trusted-search-filters";
 import { isTimeoutError } from "./step-timeouts";
+import { familySearchTerm } from "./dish-search-reply";
 
 export interface McpToolResult {
   isError?: boolean;
@@ -188,6 +189,7 @@ export async function createGenieTools(
 
   let queue = Promise.resolve();
   let failedAddReason: string | null = null;
+  let lastEmptySearchFamily: string | null = null;
   function serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = queue.then(work);
     queue = result.then(() => undefined, () => undefined);
@@ -283,6 +285,22 @@ export async function createGenieTools(
         : requestBudget !== null && (name === "add_to_cart" || name === "preview_order")
           ? { ...withRequestSpice, budgetLimit: requestBudget }
           : withRequestSpice;
+      const query = typeof serviceArgs.dishName === "string"
+        ? serviceArgs.dishName.toLocaleLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim()
+        : "";
+      const queryFamily = query && /\b(?:sweet|dessert|meetha|rasagulla|laddu|ladoo|jalebi|gulab jamun|rasmalai|kheer|halwa)\b/.test(query)
+        ? "dessert"
+        : query && /\b(?:biryani|biriyani|briyani)\b/.test(query) ? "biryani"
+          : query && /\b(?:dosa|dosai)\b/.test(query) ? "dosa"
+            : query && /\b(?:paneer|kadai|kadhai|karahi)\b/.test(query) ? "paneer_curry"
+              : query && /\bchaat\b/.test(query) ? "chaat"
+                : query && /\b(?:rice|noodle|noodles|pizza)\b/.test(query) ? query.match(/\b(?:rice|noodle|noodles|pizza)\b/)?.[0] ?? null
+                  : query || null;
+      if (name === "search_restaurants" && queryFamily && lastEmptySearchFamily === queryFamily) {
+        const output = { error: "This dish family already returned no results in this turn. Please use the existing result or ask one clarification." };
+        recordActivity(output);
+        return output;
+      }
       let result = await mcp.callTool({ name, arguments: serviceArgs });
       let output = mcpResultForModel(result);
       if (name === "search_restaurants" && droppedSearchFilters.length > 0 &&
@@ -292,6 +310,10 @@ export async function createGenieTools(
           Array.isArray(output.suggestions) && output.suggestions.length === 0) {
         result = await mcp.callTool({ name, arguments: serviceArgs });
         output = mcpResultForModel(result);
+        if (queryFamily && isRecord(output) && Array.isArray(output.matchingDishes) &&
+            output.matchingDishes.length === 0 && Array.isArray(output.suggestions) && output.suggestions.length === 0) {
+          lastEmptySearchFamily = queryFamily;
+        }
         recordActivity(output, droppedSearchFilters);
         return output;
       }
@@ -303,6 +325,12 @@ export async function createGenieTools(
         }
         recordActivity(output);
         return output;
+      }
+
+      if (name === "search_restaurants" && queryFamily && isRecord(output) &&
+          Array.isArray(output.matchingDishes) && output.matchingDishes.length === 0 &&
+          Array.isArray(output.suggestions) && output.suggestions.length === 0) {
+        lastEmptySearchFamily = queryFamily;
       }
 
       if (name === "add_to_cart") {
@@ -323,13 +351,15 @@ export async function createGenieTools(
     });
   }
 
-  return {
+  const tools = {
     search_restaurants: tool({
       description: "Search the user's city for open restaurants matching cuisine, price, rating, veg, spice, and ETA filters.",
       inputSchema: searchInput,
       execute: (args) => {
         const sanitized = sanitizeModelSearchFilters(args, trustedSearchFilters);
-        return call("search_restaurants", normalizeSearchInput(sanitized.filters), sanitized.dropped);
+        const familyTerm = typeof args.dishName === "string" ? familySearchTerm(args.dishName) : null;
+        const filters = familyTerm ? { ...sanitized.filters, dishName: familyTerm } : sanitized.filters;
+        return call("search_restaurants", normalizeSearchInput(filters), sanitized.dropped);
       },
     }),
     get_menu: tool({
@@ -368,7 +398,20 @@ export async function createGenieTools(
       execute: (args) => call("cancel_order", args),
     }),
   };
+  return tools;
 }
+
+export function catalogOnlyGenieTools<T extends { search_restaurants: unknown; get_menu: unknown }>(
+  tools: T,
+): Pick<T, "search_restaurants" | "get_menu"> {
+  return {
+    search_restaurants: tools.search_restaurants,
+    get_menu: tools.get_menu,
+  } as Pick<T, "search_restaurants" | "get_menu">;
+}
+
+type FullGenieToolSet = Awaited<ReturnType<typeof createGenieTools>>;
+type CatalogGenieToolSet = Pick<FullGenieToolSet, "search_restaurants" | "get_menu">;
 
 export async function streamGenieTurn(input: {
   model: LanguageModel;
@@ -376,7 +419,7 @@ export async function streamGenieTurn(input: {
   mcp: GenieMcpClient;
   ledger: ApprovalLedger;
   redactionSecrets?: readonly string[];
-  tools?: Awaited<ReturnType<typeof createGenieTools>>;
+  tools?: FullGenieToolSet | CatalogGenieToolSet;
   replyStyleText?: string;
   onTurnFinish?: (result: { text: string }) => Promise<void>;
   preferenceMemoryData?: string;
@@ -433,7 +476,7 @@ export async function streamGenieTurn(input: {
     model: input.model,
     messages: prompt.messages,
     instructions: prompt.instructions,
-    tools,
+    tools: tools as FullGenieToolSet,
     stopWhen: isStepCount(6),
     maxRetries: 1,
     timeout: {

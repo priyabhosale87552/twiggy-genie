@@ -17,11 +17,28 @@ describe("dish choices", () => {
   it("stores numbered ids and restaurant details from the list shown", () => {
     const choices = buildDishChoices(choiceActivities);
     expect(choices.slice(0, 2)).toMatchObject([
-      { position: 1, dishId: "D1", restaurantId: "R1", restaurantName: "Cafe One", price: 100 },
-      { position: 2, dishId: "D2", restaurantId: "R1", restaurantName: "Cafe One", price: 50 },
+      { position: 1, dishId: "D2", restaurantId: "R1", restaurantName: "Cafe One", price: 50 },
+      { position: 2, dishId: "D3", restaurantId: "R1", restaurantName: "Cafe One", price: 50 },
     ]);
     expect(lastDishChoices([{ toolActivity: [{ name: "dish_choices", output: { choices } }] }]))
       .toEqual(choices);
+  });
+
+  it("sorts displayed options by lowest price then soonest ETA and resolves a pasted line", () => {
+    const choices = buildDishChoices([{
+      name: "search_restaurants",
+      output: { matchingDishes: [
+        { dishId: "D-LATE", restaurantId: "R1", restaurantName: "Cafe", name: "Dish Late", price: 80, etaMinutes: 40 },
+        { dishId: "D-SOON", restaurantId: "R1", restaurantName: "Cafe", name: "Dish Soon", price: 80, etaMinutes: 20 },
+        { dishId: "D-CHEAP", restaurantId: "R1", restaurantName: "Cafe", name: "Dish Cheap", price: 50, etaMinutes: 50 },
+      ] },
+    }]);
+
+    expect(choices.map((choice) => choice.dishId)).toEqual(["D-CHEAP", "D-SOON", "D-LATE"]);
+    expect(resolveDishChoice("2. Dish Soon - Cafe, ₹80, 20 min ETA", choices))
+      .toMatchObject({ status: "selected", choices: [{ dishId: "D-SOON" }] });
+    expect(resolveDishChoice("Dish Soon", choices))
+      .toMatchObject({ status: "selected", choices: [{ dishId: "D-SOON" }] });
   });
 
   it.each([

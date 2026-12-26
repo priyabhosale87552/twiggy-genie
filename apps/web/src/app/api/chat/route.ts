@@ -4,6 +4,7 @@ import { after, NextResponse } from "next/server";
 import { TOKEN_COOKIE } from "../../../lib/auth-route";
 import { getApprovalLedger } from "../../../server/approval-ledger";
 import {
+  catalogOnlyGenieTools,
   createGenieTools,
   streamGenieTurn,
   type GenieMcpClient,
@@ -32,8 +33,8 @@ import {
 import { loadPersistedChat, saveAssistantChatMessage, saveUserChatMessage } from "../../../server/chat-storage";
 import { parseChatRequest } from "../../../server/chat-request";
 import { preferenceMemorySchema } from "../../../lib/preference-memory";
-import { normalizeHindiText } from "../../../lib/hindi-text";
-import { dishUnavailableReply, explicitDishSearchTerm, hasConcreteCatalogGoal } from "../../../server/dish-search-reply";
+import { isDevanagariText, normalizeHindiText } from "../../../lib/hindi-text";
+import { dishUnavailableReply, explicitDishSearchTerm, familySafetyReply, familySearchTerm, hasConcreteCatalogGoal } from "../../../server/dish-search-reply";
 import { extractRequestedQuantity } from "../../../server/hinglish";
 import { buildDishChoices, lastDishChoices, resolveDishChoice } from "../../../server/dish-choices";
 import { selectOrderCandidate, shouldCompleteOrderRequest } from "../../../server/order-intent";
@@ -254,6 +255,14 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
 
+    if (/^(?:hi|hello|hey|namaste|नमस्ते|हाय)[!.\s]*$/iu.test(text.trim())) {
+      const reply = isDevanagariText(text)
+        ? "नमस्ते! आप क्या खाना चाहेंगे?"
+        : "Hi! What would you like to eat?";
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, [], apiTimeoutContext);
+      return clarificationStreamResponse(reply);
+    }
+
     const clarification = clarificationForFoodRequest(
       text,
       storedMessages.map((message) => ({ role: message.role, content: message.content })),
@@ -374,8 +383,32 @@ export async function POST(request: Request): Promise<Response> {
       return clarificationStreamResponse(reply);
     }
     const explicitDish = explicitDishSearchTerm(normalizedText);
+    const requestedFamily = familySearchTerm(normalizedText);
+    const dessertFamilyRequest = requestedFamily?.startsWith("Gulab Jamun") ?? false;
+    const turnSearchFilters = {
+      ...trustedSearchFilters,
+      ...(requestedFamily && !explicitDish ? { dishName: requestedFamily } : {}),
+    };
+    if (requestedFamily && !explicitDish) {
+      const searchInput = { ...turnSearchFilters, dishName: requestedFamily };
+      const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
+      toolActivity.push({
+        callId: crypto.randomUUID(), name: "search_restaurants", input: searchInput,
+        output: resultForActivity(searchResult),
+      });
+      const choices = buildDishChoices(toolActivity).slice(0, 8);
+      const blockedReply = familySafetyReply(toolActivity);
+      const reply = blockedReply ?? (choices.length > 0
+        ? dishChoicesReply(choices, "Here are safe options from that family:")
+        : "I couldn't find safe options from that family in your city. Which other food family should I search?");
+      if (choices.length > 0) {
+        toolActivity.push({ callId: crypto.randomUUID(), name: "dish_choices", input: {}, output: { choices } });
+      }
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, toolActivity, apiTimeoutContext);
+      return clarificationStreamResponse(reply);
+    }
     if (explicitDish) {
-      const searchInput = { ...trustedSearchFilters, dishName: explicitDish };
+      const searchInput = { ...turnSearchFilters, dishName: explicitDish };
       const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
       toolActivity.push({
         callId: crypto.randomUUID(),
@@ -384,7 +417,7 @@ export async function POST(request: Request): Promise<Response> {
         output: resultForActivity(searchResult),
       });
     } else if (hasConcreteCatalogGoal(normalizedText)) {
-      const searchInput: Record<string, unknown> = { ...trustedSearchFilters };
+      const searchInput: Record<string, unknown> = { ...turnSearchFilters };
       const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: searchInput });
       const searchOutput = resultForActivity(searchResult);
       toolActivity.push({
@@ -413,9 +446,10 @@ export async function POST(request: Request): Promise<Response> {
     }
     let safeAssistantText = "";
     let assistantSaved = false;
-    const tools = await createGenieTools(mcp, ledger, (activity) => {
+    const allTools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
-    }, trustedSearchFilters);
+    }, turnSearchFilters);
+    const tools = explicitDish ? allTools : catalogOnlyGenieTools(allTools);
     const model = createGenieLanguageModel(modelConfiguration, {
       fetch: createProviderFetch({ requestId, turnDeadline, redactionSecrets: [token] }),
     });
@@ -477,8 +511,9 @@ export async function POST(request: Request): Promise<Response> {
                 ? [suggestion.restaurantId]
                 : [],
             );
-            const hasFamilySuggestions = typeof noMatchOutput.message === "string" &&
-              noMatchOutput.message.toLocaleLowerCase().includes("same family") && suggestions.length > 0;
+            const hasFamilySuggestions = Array.isArray(noMatchOutput.blockedDishes) ||
+              (typeof noMatchOutput.message === "string" &&
+                noMatchOutput.message.toLocaleLowerCase().includes("same family") && suggestions.length > 0);
             if (!hasFamilySuggestions) {
               const broadResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
               const broadOutput = resultForActivity(broadResult);
@@ -510,7 +545,7 @@ export async function POST(request: Request): Promise<Response> {
             toolActivity.push(...menuActivities);
           }
           const unavailableBeforeAdd = dishUnavailableReply(toolActivity) !== null;
-          if (!existingAdd && shouldCompleteOrderRequest(normalizedText, unavailableBeforeAdd)) {
+          if (!existingAdd && explicitDish && shouldCompleteOrderRequest(normalizedText, unavailableBeforeAdd)) {
             const candidate = selectOrderCandidate(normalizedText, buildDishChoices(toolActivity));
             if (candidate) {
               const input = {
@@ -539,7 +574,8 @@ export async function POST(request: Request): Promise<Response> {
           if (checkedReply.replaced) {
             console.warn(`[genie chat] replaced unsupported dish claim: ${checkedReply.reason}`);
           }
-          const noMatchReply = dishUnavailableReply(toolActivity);
+          const noMatchReply = dessertFamilyRequest ? null : dishUnavailableReply(toolActivity);
+          const familyBlockedReply = familySafetyReply(toolActivity);
           const choices = buildDishChoices(toolActivity).slice(0, 8);
           const hasCartAdd = toolActivity.some((activity) => activity.name === "add_to_cart");
           const failedAdd = toolActivity.find((activity) =>
@@ -555,8 +591,12 @@ export async function POST(request: Request): Promise<Response> {
           const relaxedNote = relaxedFilters.length > 0
             ? `I ignored unrequested ${relaxedFilters.map((key) => relaxedNames[key] ?? key).join(", ")} filters and retried the search. `
             : "";
-          const listReply = choices.length > 0 && !hasCartAdd
-            ? dishChoicesReply(choices, noMatchReply ?? "Here are safe available options:")
+          const listReply = !hasCartAdd && (!explicitDish || choices.length > 0)
+            ? choices.length > 0
+              ? dishChoicesReply(choices, noMatchReply ?? (dessertFamilyRequest
+                ? "Here are safe dessert options:"
+                : "Here are safe available options:"))
+              : "I couldn't find safe options for that request. Which dish or food goal should I search for?"
             : null;
           if (listReply) {
             toolActivity.push({
@@ -568,7 +608,7 @@ export async function POST(request: Request): Promise<Response> {
           }
           const generatedReply = failedAdd
             ? `I couldn't add the selected dish: ${activityError(failedAdd.output)}`
-            : noMatchReply ?? listReply ?? checkedReply.text;
+            : familyBlockedReply ?? noMatchReply ?? listReply ?? checkedReply.text;
           const toolSummary = toolResultFallbackReply(toolActivity);
           const finalReply = generatedReply.trim().length > 0
             ? generatedReply

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   searchInput: {} as unknown,
   searchOutput: undefined as unknown,
   recordTool: undefined as undefined | ((activity: unknown) => void),
+  modelToolNames: [] as string[],
   storedMessages: [] as unknown[],
   toolCalls: [] as Array<{ name: string; arguments: Record<string, unknown> }>,
   toolResult: undefined as unknown,
@@ -57,14 +58,29 @@ vi.mock("../../../server/mcp-client", () => ({
   }),
 }));
 vi.mock("../../../server/genie-agent", () => ({
-  createGenieTools: async (_mcp: unknown, _ledger: unknown, record: (activity: unknown) => void) => {
+  catalogOnlyGenieTools: (tools: Record<string, unknown>) => ({
+    search_restaurants: tools.search_restaurants,
+    get_menu: tools.get_menu,
+  }),
+  createGenieTools: async (
+    _mcp: unknown,
+    _ledger: unknown,
+    record: (activity: unknown) => void,
+    _filters: unknown,
+  ) => {
     mocks.recordTool = record;
-    return {};
+    const allTools = {
+      search_restaurants: {}, get_menu: {}, add_to_cart: {}, view_cart: {},
+      preview_order: {}, place_order: {}, track_order: {}, cancel_order: {},
+    };
+    return allTools;
   },
   streamGenieTurn: async (input: {
     onTurnFinish: (value: { text: string }) => Promise<void>;
     onStreamFailure?: (error: unknown) => Promise<void>;
+    tools?: Record<string, unknown>;
   }) => {
+    mocks.modelToolNames = Object.keys(input.tools ?? {});
     if (!mocks.skipToolActivity) {
       mocks.recordTool?.({
         callId: "c1", name: "search_restaurants", input: mocks.searchInput,
@@ -100,6 +116,7 @@ describe("chat route dish claim safety", () => {
   beforeEach(() => {
     mocks.savedAssistant.mockClear();
     mocks.recordTool = undefined;
+    mocks.modelToolNames = [];
     mocks.streamedText = "Kadai Paneer (Regular) is a huge serving.";
     mocks.searchInput = {};
     mocks.searchOutput = undefined;
@@ -186,10 +203,10 @@ describe("chat route dish claim safety", () => {
     const body = await response.text();
 
     expect(response.status).toBe(200);
-    expect(body).toContain("I couldn't complete that search. Please try again with a dish or food preference.");
+    expect(body).toContain("I couldn't find safe options for that request. Which dish or food goal should I search for?");
     expect(mocks.savedAssistant).toHaveBeenCalledWith(
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
-      "I couldn't complete that search. Please try again with a dish or food preference.", [],
+      "I couldn't find safe options for that request. Which dish or food goal should I search for?", expect.any(Array),
       expect.objectContaining({ requestId: expect.any(String) }),
     );
   });
@@ -324,7 +341,7 @@ describe("chat route dish claim safety", () => {
     expect(body).not.toContain("Here are safe available options");
   });
 
-  it("adds a safe tool-listed dish for a direct meal request and starts the preview flow", async () => {
+  it("only lists safe choices for a preference-only request without enabling cart tools", async () => {
     mocks.streamedText = "I found a suitable lunch.";
     mocks.searchOutput = { matchingDishes: [
       { dishId: "D1", restaurantId: "R1", restaurantName: "One", name: "Spicy Dish", price: 200, etaMinutes: 20, spiceLevel: 4 },
@@ -334,12 +351,12 @@ describe("chat route dish claim safety", () => {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "get me a light jain lunch" }),
     }));
-    await response.text();
+    const body = await response.text();
 
     expect(response.status).toBe(200);
-    expect(mocks.toolCalls).toContainEqual(expect.objectContaining({
-      name: "add_to_cart", arguments: expect.objectContaining({ dishId: "D2", quantity: 1 }),
-    }));
+    expect(body).toContain("Which would you like?");
+    expect(mocks.toolCalls.some((call) => call.name === "add_to_cart" || call.name === "preview_order")).toBe(false);
+    expect(mocks.modelToolNames).toEqual(["search_restaurants", "get_menu"]);
   });
 
   it("searches the named dish in code before the model handles an office order", async () => {
@@ -387,10 +404,64 @@ describe("chat route dish claim safety", () => {
     expect(mocks.toolCalls[0]).toEqual({ name: "search_restaurants", arguments: { minSpiceLevel: 3 } });
     expect(mocks.toolCalls.filter((call) => call.name === "get_menu")).toHaveLength(4);
     expect(body).toContain("Spicy dish 0-0");
+    expect(mocks.modelToolNames).toEqual(["search_restaurants", "get_menu"]);
+    expect(mocks.toolCalls.some((call) => call.name === "add_to_cart" || call.name === "preview_order")).toBe(false);
     const saved = mocks.savedAssistant.mock.calls.at(-1);
     const choicesActivity = (saved?.[4] as Array<{ name: string; output?: { choices?: unknown[] } }>)
       .find((activity) => activity.name === "dish_choices");
     expect(choicesActivity?.output?.choices).toHaveLength(8);
+  });
+
+  it.each(["something sweet", "something dessert", "kuch meetha", "मीठा"])(
+    "searches fresh dessert-family options and asks before adding for %s",
+    async (text) => {
+      mocks.streamedText = "Here are some options.";
+      mocks.searchOutput = {
+        dishSearchStatus: "no_match", hasNearMatches: false,
+        message: "No exact or near dish-name match; safe dishes from the same family are suggested below.",
+        suggestions: [
+          { dishId: "DS1", restaurantId: "R1", restaurantName: "Sweet House", name: "Gulab Jamun", price: 100, etaMinutes: 22 },
+          { dishId: "DS2", restaurantId: "R1", restaurantName: "Sweet House", name: "Rasmalai", price: 140, etaMinutes: 18 },
+        ],
+      };
+      mocks.toolResult = { structuredContent: mocks.searchOutput, content: [] };
+      mocks.storedMessages = [{
+        role: "assistant", content: "Old list",
+        toolActivity: [{ name: "dish_choices", output: { choices: [{
+          position: 1, dishId: "OLD1", restaurantId: "RO", restaurantName: "Old Cafe",
+          name: "Vada Pav", price: 50,
+        }] } }],
+      }];
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text }),
+      }));
+      const body = await response.text();
+
+      expect(mocks.toolCalls[0]).toEqual({ name: "search_restaurants", arguments: { dishName: "Gulab Jamun, Rasmalai, Fruit Custard, Chocolate Brownie, Peanut Chikki" } });
+      expect(body).toContain("Here are safe options from that family:");
+      expect(body).toContain("Gulab Jamun");
+      expect(body).toContain("Rasmalai");
+      expect(body).not.toContain("Vada Pav");
+      expect(body).not.toContain("Old Cafe");
+      expect(mocks.toolCalls.some((call) => call.name === "add_to_cart" || call.name === "preview_order")).toBe(false);
+      expect(mocks.modelToolNames).toEqual([]);
+    },
+  );
+
+  it("replies to Hi in code without creating or calling MCP tools", async () => {
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "Hi" }),
+    }));
+    const body = await response.text();
+
+    expect(body).toContain("Hi! What would you like to eat?");
+    expect(mocks.toolCalls).toHaveLength(0);
+    expect(mocks.savedAssistant).toHaveBeenCalledWith(
+      "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
+      "Hi! What would you like to eat?", [], expect.anything(),
+    );
   });
 
   it("asks which restaurant when the user only says menu", async () => {

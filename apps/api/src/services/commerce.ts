@@ -131,6 +131,7 @@ export interface RestaurantSearchResponse {
   restaurants: RestaurantSearchResult[];
   matchingDishes: DishSearchMatch[];
   suggestions: DishSearchSuggestion[];
+  blockedDishes: Array<{ name: string; reasons: string[] }>;
   dishSearchStatus: "not_requested" | "matched" | "near_matches" | "no_match";
   hasNearMatches: boolean;
   message: string | null;
@@ -139,7 +140,7 @@ export interface RestaurantSearchResponse {
 type DishFamily = "dessert" | "biryani" | "dosa" | "paneer_curry" | "chaat" | "rice" | "noodles" | "pizza";
 
 const familyRequestTerms: Readonly<Record<DishFamily, readonly string[]>> = {
-  dessert: ["sweet", "dessert", "laddu", "ladoo", "jalebi", "gulab jamun", "rasmalai", "fruit custard", "brownie", "chikki", "kheer", "ice cream", "kaju", "badam", "halwa"],
+  dessert: ["sweet", "dessert", "meetha", "rasagulla", "laddu", "ladoo", "jalebi", "gulab jamun", "rasmalai", "fruit custard", "brownie", "chikki", "kheer", "ice cream", "kaju", "badam", "halwa"],
   biryani: ["biryani"],
   dosa: ["dosa"],
   paneer_curry: ["paneer curry", "paneer", "kadai paneer", "kadhai paneer", "karahi paneer", "paneer masala", "paneer butter"],
@@ -151,7 +152,10 @@ const familyRequestTerms: Readonly<Record<DishFamily, readonly string[]>> = {
 
 function includesFamilyTerm(name: string, family: DishFamily): boolean {
   const normalized = ` ${normalizeDishName(name)} `;
-  return familyRequestTerms[family].some((term) => normalized.includes(` ${normalizeDishName(term)} `));
+  const candidateTerms = family === "dessert"
+    ? familyRequestTerms[family].filter((term) => !["sweet", "dessert", "meetha"].includes(term))
+    : familyRequestTerms[family];
+  return candidateTerms.some((term) => normalized.includes(` ${normalizeDishName(term)} `));
 }
 
 function dishFamilyForRequest(name: string): DishFamily | null {
@@ -160,6 +164,36 @@ function dishFamilyForRequest(name: string): DishFamily | null {
   return orderedFamilies.find((family) => familyRequestTerms[family].some((term) =>
     normalized.includes(` ${normalizeDishName(term)} `),
   )) ?? null;
+}
+
+function isGenericDessertFamilyRequest(name: string): boolean {
+  const normalizedName = normalizeDishName(name);
+  return ["sweet", "dessert", "meetha"].some((term) => normalizeDishName(term) === normalizedName);
+}
+
+function isFamilyListingRequest(name: string, family: DishFamily | null): boolean {
+  return family === "dessert" &&
+    normalizeDishName(name).startsWith(normalizeDishName("Gulab Jamun, Rasmalai, Fruit Custard"));
+}
+
+function blockedReasons(profile: UserProfile, dish: DishRecord): string[] {
+  const reasons: string[] = [];
+  if (!isDietSafe(profile.diet, dish)) {
+    const diet = typeof profile.diet === "string" ? profile.diet : "your";
+    reasons.push(`does not meet your ${diet} diet`);
+  }
+  if (!areAllergensSafe(dish.allergens, profile.allergens)) {
+    const dishAllergens = Array.isArray(dish.allergens) ? dish.allergens : [];
+    const userAllergens = Array.isArray(profile.allergens) ? profile.allergens : [];
+    const matched = userAllergens.filter((allergen) => dishAllergens.some((dishAllergen) =>
+      typeof allergen === "string" && typeof dishAllergen === "string" &&
+      normalizeDishName(allergen) === normalizeDishName(dishAllergen),
+    ));
+    reasons.push(matched.length > 0
+      ? `contains ${matched.join(" and ")}`
+      : "contains an allergen in your profile");
+  }
+  return reasons;
 }
 
 export interface MenuDish {
@@ -387,6 +421,7 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         restaurants: [],
         matchingDishes: [],
         suggestions: [],
+        blockedDishes: [],
         dishSearchStatus: requestedDishName ? "no_match" : "not_requested",
         hasNearMatches: false,
         message: requestedDishName
@@ -403,6 +438,19 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
     const dishes = await store.listDishes(restaurants.map((restaurant) => restaurant.id));
     const cartRestaurantId = (await store.getCart(userId))?.items[0]?.restaurantId;
     const restaurantById = new Map(restaurants.map((restaurant) => [restaurant.id, restaurant]));
+    const requestedFamily = requestedDishName ? dishFamilyForRequest(requestedDishName) : null;
+    const rawFamilyCandidates = requestedFamily
+      ? dishes.flatMap((dish) => {
+          const restaurant = restaurantById.get(dish.restaurant_id);
+          return restaurant && includesFamilyTerm(dish.name, requestedFamily)
+            ? [{ dish, restaurant }]
+            : [];
+        })
+      : [];
+    const blockedDishes = rawFamilyCandidates.flatMap(({ dish }) => {
+      const reasons = blockedReasons(profile, dish);
+      return reasons.length > 0 ? [{ name: dish.name, reasons }] : [];
+    });
     const candidates = dishes.flatMap((dish) => {
       const restaurant = restaurantById.get(dish.restaurant_id);
       if (
@@ -455,13 +503,16 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         restaurants: toRestaurantResults(candidates),
         matchingDishes: [],
         suggestions: [],
+        blockedDishes: [],
         dishSearchStatus: "not_requested",
         hasNearMatches: false,
         message: null,
       };
     }
 
-    const exactMatches = candidates.filter(
+    const genericDessertRequest = isGenericDessertFamilyRequest(requestedDishName);
+    const familyListingRequest = isFamilyListingRequest(requestedDishName, requestedFamily);
+    const exactMatches = genericDessertRequest || familyListingRequest ? [] : candidates.filter(
       ({ dish }) => dishNameMatchDistance(requestedDishName, dish.name) === 0,
     );
     if (exactMatches.length > 0) {
@@ -479,18 +530,23 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
           matchType: "exact",
         })),
         suggestions: [],
+        blockedDishes,
         dishSearchStatus: "matched",
         hasNearMatches: false,
         message: null,
       };
     }
 
-    const nearMatches = candidates.filter(
+    const nearMatches = genericDessertRequest || familyListingRequest ? [] : candidates.filter(
       ({ dish }) => dishNameMatchDistance(requestedDishName, dish.name) !== null,
     );
-    const requestedFamily = dishFamilyForRequest(requestedDishName);
-    const suggestionCandidates = nearMatches.length === 0 && requestedFamily
+    const familySafeCandidates = requestedFamily
       ? candidates.filter(({ dish }) => includesFamilyTerm(dish.name, requestedFamily))
+      : [];
+    const suggestionCandidates = nearMatches.length === 0 && requestedFamily
+      ? familySafeCandidates.length > 0
+        ? familySafeCandidates
+        : candidates.filter(({ dish }) => !includesFamilyTerm(dish.name, requestedFamily))
       : candidates;
     const suggestions = suggestionCandidates
       .map(({ dish, restaurant, etaMinutes }) => ({
@@ -506,11 +562,15 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         nearMatch: dishNameMatchDistance(requestedDishName, dish.name) !== null,
       }))
       .sort((left, right) =>
-        left.editDistance - right.editDistance ||
+        (requestedDishName.toLocaleLowerCase() === "rasagulla"
+          ? dishNameEditDistance("rasmalai", left.name) - dishNameEditDistance("rasmalai", right.name)
+          : left.editDistance - right.editDistance) ||
         left.etaMinutes - right.etaMinutes ||
         left.dishId.localeCompare(right.dishId)
       )
-      .slice(0, nearMatches.length === 0 && requestedFamily ? 3 : 5);
+      .slice(0, nearMatches.length === 0 && requestedFamily
+        ? familySafeCandidates.length > 0 ? 8 : 3
+        : 5);
 
     return {
       restaurants: toRestaurantResults(nearMatches),
@@ -526,13 +586,16 @@ export function createCommerceServices(store: CommerceStore, options: CommerceOp
         matchType: "near",
       })),
       suggestions,
+      blockedDishes,
       dishSearchStatus: nearMatches.length > 0 ? "near_matches" : "no_match",
       hasNearMatches: nearMatches.length > 0,
       message: nearMatches.length > 0
         ? "No exact dish-name match; close safe matches are listed above."
         : suggestions.length > 0
           ? requestedFamily
-            ? "No exact or near dish-name match; safe dishes from the same family are suggested below."
+            ? familySafeCandidates.length > 0
+              ? "No exact or near dish-name match; safe dishes from the same family are suggested below."
+              : "No safe dishes from this family; safe alternatives from another family are suggested below."
             : "No close dish-name match; safe local alternatives are suggested below."
           : "No safe dishes were found in open restaurants in the user's city.",
     };

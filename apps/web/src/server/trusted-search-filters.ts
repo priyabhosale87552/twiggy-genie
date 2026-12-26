@@ -58,7 +58,6 @@ export function trustedSearchFiltersFromUserMessages(
   const all = userMessages.map((message) => constraintsFromMessage(message.content));
   const result: TrustedSearchFilters = {};
   for (const filters of all) {
-    if (filters.dishName) result.dishName = filters.dishName;
     if (filters.cuisine) result.cuisine = filters.cuisine;
     if (filters.veg !== undefined) result.veg = filters.veg;
     if (filters.maxPrice !== undefined) result.maxPrice = Math.min(result.maxPrice ?? Infinity, filters.maxPrice);
@@ -68,6 +67,10 @@ export function trustedSearchFiltersFromUserMessages(
     if (filters.minSpiceLevel !== undefined) result.minSpiceLevel = Math.max(result.minSpiceLevel ?? 0, filters.minSpiceLevel);
     if (filters.maxSpiceLevel !== undefined) result.maxSpiceLevel = Math.min(result.maxSpiceLevel ?? 5, filters.maxSpiceLevel);
   }
+  // A dish name is a turn-specific search target. Carrying the last named dish
+  // through a later vague request makes old choices look like fresh results.
+  const currentDishName = all.at(-1)?.dishName;
+  if (currentDishName) result.dishName = currentDishName;
   return result;
 }
 

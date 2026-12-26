@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { unsupportedDishDescription } from "./dish-claims";
 import { ApprovalLedger } from "./approval-ledger";
 import {
+  catalogOnlyGenieTools,
   createGenieTools,
   streamGenieTurn,
   type GenieMcpClient,
@@ -29,6 +30,14 @@ describe("dish claim guard", () => {
       .toBe("Regular) is");
     expect(unsupportedDishDescription("Kadai Paneer (Regular) — ₹250, 20 min ETA."))
       .toBeNull();
+  });
+});
+
+describe("tool access by request intent", () => {
+  it("exposes only catalog tools when no dish has been named or selected", async () => {
+    const tools = catalogOnlyGenieTools(await createGenieTools(createMcpClient(), new ApprovalLedger()));
+
+    expect(Object.keys(tools).sort()).toEqual(["get_menu", "search_restaurants"]);
   });
 });
 
@@ -168,7 +177,7 @@ describe("order approval enforcement with a fake model", () => {
       return { structuredContent: { orderId: "O1" }, content: [] };
     });
 
-    const tools = await createGenieTools(mcp, ledger, (activity) => activities.push(activity));
+    const tools = await createGenieTools(mcp, ledger, (activity) => activities.push(activity), { dishName: "sweet" });
     const model = new MockLanguageModelV4({ doStream: [
       toolCallStream("get_menu", { restaurantId: "R001" }),
       toolCallStream("add_to_cart", { dishId: "D-LOW", quantity: 1 }),
@@ -473,6 +482,25 @@ describe("model step timeout", () => {
 });
 
 describe("model tool argument normalization", () => {
+  it("rewrites a model's literal sweet search into real dessert-family names", async () => {
+    const mcp = createMcpClient();
+    const ledger = new ApprovalLedger();
+    const tools = await createGenieTools(mcp, ledger, undefined, { dishName: "Gulab Jamun, Rasmalai, Fruit Custard, Chocolate Brownie, Peanut Chikki" });
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("search_restaurants", { dishName: "sweet" }),
+      textStream("Here are options."),
+    ] });
+    const result = await streamGenieTurn({
+      model, messages: [{ role: "user", content: "something sweet" }], mcp, ledger, tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledWith({
+      name: "search_restaurants",
+      arguments: { dishName: "Gulab Jamun, Rasmalai, Fruit Custard, Chocolate Brownie, Peanut Chikki" },
+    });
+  });
+
   it("drops null and blank optional search filters before calling MCP", async () => {
     const mcp = createMcpClient();
     const ledger = new ApprovalLedger();
@@ -502,6 +530,38 @@ describe("model tool argument normalization", () => {
     await result.steps;
 
     expect(mcp.callTool).toHaveBeenCalledWith({ name: "search_restaurants", arguments: {} });
+  });
+
+  it("does not repeat a zero-result family search under an alias in the same turn", async () => {
+    const mcp = createMcpClient();
+    mcp.callTool.mockResolvedValue({
+      structuredContent: {
+        restaurants: [], matchingDishes: [], suggestions: [], blockedDishes: [],
+        dishSearchStatus: "no_match", hasNearMatches: false, message: "No safe dishes.",
+      },
+      content: [],
+    });
+    const ledger = new ApprovalLedger();
+    const activities: ServerToolActivity[] = [];
+    const tools = await createGenieTools(mcp, ledger, (activity) => activities.push(activity), { dishName: "sweet" });
+    const model = new MockLanguageModelV4({ doStream: [
+      toolCallStream("search_restaurants", { dishName: "sweet" }),
+      toolCallStream("search_restaurants", { dishName: "dessert" }),
+      textStream("I found no results for that family."),
+    ] });
+
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "something sweet" }],
+      mcp,
+      ledger,
+      tools,
+    });
+    await result.steps;
+
+    expect(mcp.callTool).toHaveBeenCalledTimes(1);
+    expect(activities.filter((activity) => activity.name === "search_restaurants")).toHaveLength(2);
+    expect(activities.at(-1)?.output).toMatchObject({ error: expect.stringContaining("already returned no results") });
   });
 
   it("drops invented filters, retries an empty result once, and reports relaxed filters", async () => {

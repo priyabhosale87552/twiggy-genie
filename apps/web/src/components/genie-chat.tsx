@@ -847,10 +847,12 @@ function ChatConversation({
           );
         })}
         {isBusy && (
-          <p className="loading-message" role="status">
-            <span className="loading-dots" aria-hidden="true" />
-            {status === "submitted" ? "Sending your message..." : "Genie is responding..."}
-          </p>
+          <article className="chat-message pending-assistant-message" data-role="assistant" aria-live="polite">
+            <p className="loading-message" role="status">
+              <span className="loading-dots" aria-hidden="true" />
+              {status === "submitted" ? "Sending your message..." : "Genie is responding..."}
+            </p>
+          </article>
         )}
         {(error || retryableTimeoutReply) && (
           <div className="chat-error" role="alert">

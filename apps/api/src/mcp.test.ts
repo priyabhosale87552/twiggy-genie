@@ -91,6 +91,7 @@ function makeServices(): McpServices {
           }],
           matchingDishes: [],
           suggestions: [],
+          blockedDishes: [],
           dishSearchStatus: "not_requested" as const,
           hasNearMatches: false,
           message: null,

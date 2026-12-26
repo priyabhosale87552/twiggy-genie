@@ -9,6 +9,7 @@ const phrases: ReadonlyArray<readonly [string, string]> = [
   ["चाहिए", "chahiye"], ["ऑर्डर करो", "order"], ["मूंगफली", "peanut"], ["गुलाब जामुन", "gulab jamun"], ["हाँ", "haan"], ["हां", "haan"],
   ["दूध", "dairy"], ["डेयरी", "dairy"], ["अंडे", "egg"], ["अंडा", "egg"], ["काजू", "tree nut"], ["बादाम", "tree nut"], ["ग्लूटेन", "gluten"], ["सोया", "soy"], ["झींगा", "shellfish"],
   ["से कम", "se kam"], ["के अंदर", "ke andar"], ["तक", "tak"], ["मसालेदार", "spicy"],
+  ["मीठा", "sweet"], ["मिठाई", "dessert"],
 ];
 export function normalizeHindiText(text: string): string {
   let result = text;

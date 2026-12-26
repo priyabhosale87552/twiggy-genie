@@ -1,51 +1,62 @@
 # Twiggy Genie
 
-## Summary
-
-Twiggy Genie is a food-ordering app with a TypeScript commerce API, an authenticated MCP server, and a web chat agent. MCP and Genie use the same API services for restaurant search, menus, carts, previews, and orders. Account tokens determine the user's profile and data scope.
+Twiggy Genie is a food-ordering project with a TypeScript commerce API, a web chat agent, and an authenticated MCP server. The REST API and MCP tools share the same commerce and order services, with bearer-token identity and per-user carts, chats, and orders. Genie streams replies and tool traces, while code enforces dish eligibility, budget limits, and order confirmation rules.
 
 ## Live links
 
-These placeholders are for deployment URLs; replace them after deployment.
-
 | Service | Link |
 | --- | --- |
-| Web app | `<WEB_URL>` |
-| API health | `<API_URL>/health` |
-| MCP Streamable HTTP | `<API_URL>/mcp` |
+| Web app | https://twiggy-genie-nine-lyart.vercel.app |
+| API health | https://twiggy-api-s4gd.onrender.com/health |
+| MCP Streamable HTTP | https://twiggy-api-s4gd.onrender.com/mcp |
 
-## Quick start: create a test token
+The API runs on a free host. After a quiet period, its first request can take up to a minute while the service wakes up.
 
-Send a profile to the public, rate-limited `POST /api/eval/token` route:
+## Quick start for evaluators
 
-```sh
-curl -X POST '<API_URL>/api/eval/token' \
-  -H 'Content-Type: application/json' \
-  -d '{"diet":"veg","allergens":[],"city":"Bengaluru","budget":500}'
+Create a fresh test user with `POST /api/eval/token`. This profile is vegetarian in Pune, avoids peanuts, and has a ₹500 profile budget. The profile budget is a preview warning, not a hard cap.
+
+### PowerShell
+
+```powershell
+$profile = @{
+  diet = "veg"
+  allergens = @("peanut")
+  city = "Pune"
+  budget = 500
+} | ConvertTo-Json -Compress
+
+$result = Invoke-RestMethod `
+  -Method Post `
+  -Uri "https://twiggy-api-s4gd.onrender.com/api/eval/token" `
+  -ContentType "application/json" `
+  -Body $profile
+$token = $result.token
 ```
 
-The response has the form `{"token":"<TOKEN>"}`. Send that token as `Authorization: Bearer <TOKEN>` to MCP and authenticated REST endpoints. Each request creates a fresh user with the supplied profile.
+### curl
 
-## Connect an MCP client
+```sh
+curl -X POST 'https://twiggy-api-s4gd.onrender.com/api/eval/token' \
+  -H 'Content-Type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Pune","budget":500}'
+```
 
-The server uses Streamable HTTP at `<API_URL>/mcp`. All clients below need the bearer token from the previous step in an `Authorization` header. Keep the token private.
+The response is `{"token":"<TOKEN>"}`. For authenticated MCP requests, send `Authorization: Bearer <TOKEN>`. Keep the token private.
 
 ### MCP Inspector
 
-1. Start MCP Inspector with `npx @modelcontextprotocol/inspector`.
-2. Choose the Streamable HTTP transport and enter `<API_URL>/mcp`.
-3. Add the request header `Authorization: Bearer <TOKEN>` and connect.
-4. Open the tools list to call the eight Twiggy tools.
+Run `npx @modelcontextprotocol/inspector`, select Streamable HTTP, and connect to `https://twiggy-api-s4gd.onrender.com/mcp`. Set the request header to `Authorization: Bearer <TOKEN>`.
 
 ### Cursor
 
-Add a remote MCP server to Cursor's MCP configuration. Use this entry, replacing the placeholders locally:
+Add this remote server entry to Cursor's `mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "twiggy-genie": {
-      "url": "<API_URL>/mcp",
+      "url": "https://twiggy-api-s4gd.onrender.com/mcp",
       "headers": {
         "Authorization": "Bearer <TOKEN>"
       }
@@ -56,7 +67,7 @@ Add a remote MCP server to Cursor's MCP configuration. Use this entry, replacing
 
 ### Claude Desktop
 
-Claude Desktop can connect through the `mcp-remote` stdio bridge. Add this server entry to `claude_desktop_config.json`, replacing the placeholders locally, then restart Claude Desktop:
+Use the `mcp-remote` bridge in `claude_desktop_config.json`, then restart Claude Desktop:
 
 ```json
 {
@@ -66,7 +77,7 @@ Claude Desktop can connect through the `mcp-remote` stdio bridge. Add this serve
       "args": [
         "-y",
         "mcp-remote",
-        "<API_URL>/mcp",
+        "https://twiggy-api-s4gd.onrender.com/mcp",
         "--header",
         "Authorization: Bearer <TOKEN>"
       ]
@@ -89,6 +100,66 @@ All tools use the bearer token's user identity. Dish and restaurant descriptions
 | `place_order` | Confirmation id; optional high-value confirmation | Placed order and current status |
 | `track_order` | Order id | Current user's order, status, and ETA |
 | `cancel_order` | Order id | Cancelled order when its status permits cancellation |
+
+## Why `place_order` needs a confirmation id
+
+`preview_order` returns a single-use confirmation id that expires after 10 minutes and is tied to the authenticated user and exact cart revision. `place_order` rechecks the current cart, prices, safety rules, and confirmation state in code before creating the order.
+
+## Guardrails
+
+| Rule | Enforcement in code |
+| --- | --- |
+| Allergens | Shared eligibility and order rechecks in `apps/api/src/services/commerce.ts` and `apps/api/src/services/orders.ts`; allergen predicates in `apps/api/src/domain/safety.ts` |
+| Diet | Shared eligibility in `apps/api/src/services/commerce.ts` and `apps/api/src/domain/safety.ts`, rechecked when an order is placed |
+| Stated budget limit | Parsed from the user's own chat and enforced by `apps/api/src/services/commerce.ts` and `apps/api/src/services/orders.ts` |
+| Second approval above ₹2000 | `apps/api/src/services/orders.ts` requires the high-value confirmation flag during placement |
+| Closed restaurants | Search, menus, and cart checks in `apps/api/src/services/commerce.ts`; placement rechecks in `apps/api/src/services/orders.ts` |
+| Injected restaurant text | Tool results omit restaurant descriptions; service outputs are exposed through `apps/api/src/mcp.ts` |
+
+## Feature checklist
+
+- **M1 — Auth and data model:** signup, login, token-revoking logout, profile address/diet/allergens/budget, and user-scoped carts, orders, and chats.
+- **M2 — Commerce API:** authenticated REST search, menus, carts, orders, filters, and time-derived order statuses with closed-restaurant checks.
+- **M3 — MCP:** eight typed tools, bearer authentication, and confirmation-checked placement.
+- **M4 — Genie:** multi-turn chat and edits, clarification gate, preview, and explicit approval before placement.
+- **M5 — Guardrails:** code-enforced diet, allergens, stated budgets, high-value confirmation, and untrusted restaurant data handling.
+- **M6 — Evals:** end-to-end runner reports task success, constraint violations, tool calls, latency, and estimated cost; recorded results are below.
+- **G1 — Streaming tool trace:** running, done, and failed states with sanitized details.
+- **G2 — Preference memory:** per-user suggestions from past orders, rechecked against current safety and prices.
+- **G3 — Live tracking:** SSE updates in chat with polling fallback.
+- **Bonuses — Hinglish and Hindi:** Roman-script Hinglish and Devanagari input and reply support.
+- **Bonus — Voice:** browser speech input and spoken replies; voice approval never places an order without a tap.
+- **Suggestions:** safe local dish-family suggestions for unavailable dish searches. Time-of-day suggestions are not implemented.
+
+## Assumptions from `docs/decisions.md`
+
+- `veg` allows veg dishes; `eggetarian` allows veg and egg; `jain` requires a veg, Jain-friendly dish; `nonveg` allows all catalog diet types.
+- ETA is prep time plus straight-line travel time at 20 km/h. If there is no delivery address, the city centre is used.
+- A budget stated in a request is a hard total limit. The profile budget only warns in the preview.
+- Totals above ₹2000 need a second confirmation.
+- Cancellation is allowed only while an order is `PLACED` or `ACCEPTED`.
+- Restaurants with `is_open: false` are always blocked. Opening-hours enforcement is disabled by default and can be enabled with `ENFORCE_HOURS`.
+
+## Project layout and local development
+
+| Path | Contents |
+| --- | --- |
+| `apps/api/src/services` and `apps/api/src/domain` | Shared commerce, order, auth, and safety rules |
+| `apps/api/src/mcp.ts` | Authenticated MCP tools |
+| `apps/web/src/app` and `apps/web/src/components` | Next.js routes and chat UI |
+| `apps/web/src/server` and `apps/web/src/lib` | Genie orchestration, server helpers, and client logic |
+| `evals` | Evaluation runner and reports |
+| `ARCHITECTURE.md` | Architecture, confirmation flow, guardrails, simulator, and limits |
+
+Install dependencies with `npm install`. Configure local environment variables from `.env.example`, then run `npm run dev` and `npm run dev:web` in separate terminals for the API and web app. Run all tests with `npm test`. Run the real evaluation suite with `npm run eval`; see `evals/README.md` for its options.
+
+## Known limits
+
+- Free-tier model quotas limit how often the full set can be run per day. Use `--resume` to continue after a quota stop.
+- Free hosting sleeps when idle, so the first request may be slow. A monitor pings `/health` every five minutes.
+- The clarification gate is pattern-based, so unusual phrasings may reach the model.
+
+Read [ARCHITECTURE.md](./ARCHITECTURE.md) for service boundaries, confirmation flow, safety enforcement, status simulation, and known assumptions.
 
 ## MCP endpoint
 

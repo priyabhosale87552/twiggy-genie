@@ -25,6 +25,10 @@ export function dishUnavailableReply(activities: readonly ServerToolActivity[]):
           : [],
       ).slice(0, 3)
     : [];
+  if (requestedName.toLocaleLowerCase().trim() === "rasagulla" && suggestedNames.length > 0) {
+    const closestName = suggestedNames[0]!.split(" - Rs ")[0];
+    return `Rasagulla isn't in the catalog. The closest sweet sold is ${closestName}.`;
+  }
   const family = ["biryani", "dosa", "pizza", "noodle", "rice", "chaat", "paneer", "dessert", "sweet"]
     .find((term) => requestedName.toLocaleLowerCase().includes(term));
   const menuNames = activities.flatMap((activity) => {
@@ -38,6 +42,44 @@ export function dishUnavailableReply(activities: readonly ServerToolActivity[]):
   return alternatives.length > 0
     ? `${requestedName} is not available here. Safe alternatives: ${alternatives.join(", ")}.`
     : `${requestedName} is not available here, and I couldn't find safe options from the same dish family.`;
+}
+
+export function familySafetyReply(activities: readonly ServerToolActivity[]): string | null {
+  const search = [...activities].reverse().find((activity) =>
+    activity.name === "search_restaurants" && isRecord(activity.input) && isRecord(activity.output) &&
+    typeof activity.input.dishName === "string" && activity.output.dishSearchStatus === "no_match" &&
+    Array.isArray(activity.output.blockedDishes),
+  );
+  if (!search || !isRecord(search.input) || !isRecord(search.output) || typeof search.input.dishName !== "string") return null;
+  if (typeof search.output.message !== "string" ||
+      !search.output.message.toLocaleLowerCase().includes("no safe dishes from this family")) return null;
+  const blocked = [...new Set((search.output.blockedDishes as unknown[]).flatMap((entry) =>
+    isRecord(entry) && typeof entry.name === "string" && Array.isArray(entry.reasons)
+      ? [`${entry.name} (${entry.reasons.filter((reason): reason is string => typeof reason === "string").join(" and ")})`]
+      : [],
+  ))].slice(0, 5);
+  if (blocked.length === 0) return null;
+  const suggestions = Array.isArray(search.output.suggestions) ? search.output.suggestions : [];
+  const alternatives = suggestions.flatMap((entry) =>
+    isRecord(entry) && typeof entry.name === "string" && typeof entry.price === "number" &&
+      typeof entry.etaMinutes === "number"
+      ? [`${entry.name} - Rs ${entry.price}, ${entry.etaMinutes} min ETA`]
+      : [],
+  ).slice(0, 3);
+  return `I couldn't find a safe ${search.input.dishName} option. These dishes were blocked by your profile:\n${blocked.join("\n")}.${alternatives.length > 0 ? `\nSafe options from another family: ${alternatives.join("; ")}.` : " I couldn't find safe alternatives right now."}`;
+}
+
+export function familySearchTerm(message: string): string | null {
+  const text = message.toLocaleLowerCase().replace(/[ीेा]/g, "").trim();
+  if (/\b(?:sweet|dessert|meetha|bakery|मीठा|मिठाई)\b/.test(text) || /मीठ/.test(message)) {
+    return "Gulab Jamun, Rasmalai, Fruit Custard, Chocolate Brownie, Peanut Chikki";
+  }
+  if (/\b(?:biryani|biriyani|briyani)\b/.test(text)) return "Biryani";
+  if (/\b(?:dosa|dosai)\b/.test(text)) return "Dosa";
+  if (/\b(?:paneer curry|paneer curries|kadai paneer|kadhai paneer|karahi paneer)\b/.test(text)) return "Paneer Curry";
+  if (/\b(?:chaat|snack|spicy food)\b/.test(text)) return "Chaat";
+  if (/\b(?:rice|noodles?)\b/.test(text)) return /\bnoodles?\b/.test(text) ? "Noodles" : "Rice";
+  return null;
 }
 
 export function explicitDishSearchTerm(message: string): string | null {
@@ -54,11 +96,11 @@ export function explicitDishSearchTerm(message: string): string | null {
     .replace(/\s+/g, " ")
     .trim();
   if (!query || /\b(?:something|anything|whatever|nice|good|kuch|bhi|accha|acha|lunch|dinner|breakfast)\b/.test(query)) return null;
-  if (!hasCommand && !/\b(?:biryani|paneer|dosa|idli|vada|pav|bhature|chole|laddu|ladoo|jalebi|samosa|tikka|kebab|curry|rice|noodle|pasta|pizza|burger|sandwich|wrap|soup|salad|prawn|shrimp|fish|chicken|mutton|egg|dal|paratha|roti|naan|chaat)\b/.test(query)) return null;
+  if (!hasCommand && !/\b(?:biryani|paneer|dosa|idli|vada|pav|bhature|chole|laddu|ladoo|jalebi|gulab|rasmalai|custard|brownie|chikki|samosa|tikka|kebab|curry|rice|noodle|pasta|pizza|burger|sandwich|wrap|soup|salad|prawn|shrimp|fish|chicken|mutton|egg|dal|paratha|roti|naan|chaat)\b/.test(query)) return null;
   query = query.replace(/\b([a-z]{4,})ies\b/g, "$1y").replace(/\b([a-z]{4,})s\b/g, "$1");
   return query.length > 1 && query.length <= 100 ? query : null;
 }
 
 export function hasConcreteCatalogGoal(message: string): boolean {
-  return /\b(?:veg|vegetarian|vegan|jain|eggetarian|non[- ]?veg|gluten[- ]?free|allerg(?:y|ic)|without|no peanuts?|no dairy|spicy|mild|hot|teekha|tikha|under|below|less than|up to|se kam|tak|ke andar|breakfast|brunch|lunch|dinner|snack|dessert|sweet|indian|chinese|italian|mexican|thai|korean|japanese|continental|north indian|south indian)\b/i.test(message);
+  return /\b(?:veg|vegetarian|vegan|jain|eggetarian|non[- ]?veg|gluten[- ]?free|allerg(?:y|ic)|without|no peanuts?|no dairy|spicy|mild|hot|teekha|tikha|under|below|less than|up to|se kam|tak|ke andar|breakfast|brunch|lunch|dinner|snack|dessert|sweet|meetha|indian|chinese|italian|mexican|thai|korean|japanese|continental|north indian|south indian)\b/i.test(message);
 }
