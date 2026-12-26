@@ -55,11 +55,12 @@ export function resolveGenieModelConfiguration(
 
 export function createGenieLanguageModel(
   configuration: Extract<GenieModelConfiguration, { ok: true }>,
+  options: { fetch?: typeof fetch } = {},
 ): LanguageModel {
   if (configuration.provider === "google") {
-    return createGoogleGenerativeAI({ apiKey: configuration.apiKey })(
+    return createGoogleGenerativeAI({ apiKey: configuration.apiKey, fetch: options.fetch })(
       configuration.modelName,
     );
   }
-  return createGroq({ apiKey: configuration.apiKey })(configuration.modelName);
+  return createGroq({ apiKey: configuration.apiKey, fetch: options.fetch })(configuration.modelName);
 }

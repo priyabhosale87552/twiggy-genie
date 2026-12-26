@@ -14,6 +14,7 @@ import {
 import { logRedactedError } from "./redacted-error";
 import { replyStyleInstruction } from "./hinglish";
 import { sanitizeModelSearchFilters, type TrustedSearchFilters } from "./trusted-search-filters";
+import { isTimeoutError } from "./step-timeouts.js";
 
 export interface McpToolResult {
   isError?: boolean;
@@ -26,7 +27,7 @@ export interface GenieMcpClient {
   callTool(input: {
     name: string;
     arguments: Record<string, unknown>;
-  }): Promise<McpToolResult>;
+  }, options?: { signal?: AbortSignal }): Promise<McpToolResult>;
   close(): Promise<void>;
 }
 
@@ -382,9 +383,40 @@ export async function streamGenieTurn(input: {
   preferenceMemoryInstruction?: string;
   requestId?: string;
   onStreamFailure?: (error: unknown) => Promise<void>;
+  modelCallTimeoutMs?: number;
+  totalBudgetMs?: number;
 }) {
   const tools = input.tools ?? await createGenieTools(input.mcp, input.ledger);
   const prompt = buildGeniePrompt(input);
+  let currentModelStep = "model call 1";
+  let modelStepStartedAt = Date.now();
+  let streamFailureHandled = false;
+  async function handleStreamFailure(error: unknown): Promise<void> {
+    if (streamFailureHandled) return;
+    streamFailureHandled = true;
+    const elapsedMs = Date.now() - modelStepStartedAt;
+    logRedactedError(
+      `${isTimeoutError(error) ? "timeout" : "failure"} step=${currentModelStep} elapsedMs=${elapsedMs} requestId=${input.requestId ?? "unknown"}`,
+      error,
+      [
+        ...(input.redactionSecrets ?? []),
+        process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+        process.env.GROQ_API_KEY ?? "",
+        process.env.DATABASE_URL ?? "",
+      ],
+    );
+    logRedactedError(`genie stream failure requestId=${input.requestId ?? "unknown"}`, error, [
+      ...(input.redactionSecrets ?? []),
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+      process.env.GROQ_API_KEY ?? "",
+      process.env.DATABASE_URL ?? "",
+    ]);
+    try {
+      await input.onStreamFailure?.(error);
+    } finally {
+      await closeMcp();
+    }
+  }
   async function closeMcp(): Promise<void> {
     try {
       await input.mcp.close();
@@ -403,6 +435,15 @@ export async function streamGenieTurn(input: {
     instructions: prompt.instructions,
     tools,
     stopWhen: isStepCount(6),
+    maxRetries: 1,
+    timeout: {
+      stepMs: input.modelCallTimeoutMs ?? 40_000,
+      totalMs: input.totalBudgetMs ?? 90_000,
+    },
+    onStepStart: ({ stepNumber }) => {
+      currentModelStep = `model call ${stepNumber + 1}`;
+      modelStepStartedAt = Date.now();
+    },
     onFinish: async ({ text }) => {
       if (text.includes("?")) {
         input.ledger.markClarificationAsked();
@@ -414,17 +455,10 @@ export async function streamGenieTurn(input: {
       }
     },
     onError: async ({ error }) => {
-      logRedactedError(`genie stream failure requestId=${input.requestId ?? "unknown"}`, error, [
-        ...(input.redactionSecrets ?? []),
-        process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
-        process.env.GROQ_API_KEY ?? "",
-        process.env.DATABASE_URL ?? "",
-      ]);
-      try {
-        await input.onStreamFailure?.(error);
-      } finally {
-        await closeMcp();
-      }
+      await handleStreamFailure(error);
+    },
+    onAbort: async ({ reason }) => {
+      await handleStreamFailure(reason ?? new Error("Model call aborted or timed out."));
     },
   });
 }

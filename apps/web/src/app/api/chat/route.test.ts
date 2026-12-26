@@ -129,6 +129,7 @@ describe("chat route dish claim safety", () => {
       expect(mocks.savedAssistant).toHaveBeenCalledWith(
         "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
         expect.stringContaining("Available dish options"), expect.arrayContaining([expect.objectContaining({ name: "search_restaurants" })]),
+        expect.objectContaining({ requestId: expect.any(String) }),
       );
       expect(warning).toHaveBeenCalledWith(expect.stringContaining("replaced unsupported dish claim"));
     } finally {
@@ -152,6 +153,7 @@ describe("chat route dish claim safety", () => {
     expect(mocks.savedAssistant).toHaveBeenCalledWith(
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
       "I couldn't complete that search. Please try again with a dish or food preference.", [],
+      expect.objectContaining({ requestId: expect.any(String) }),
     );
   });
 
@@ -209,6 +211,7 @@ describe("chat route dish claim safety", () => {
       expect(mocks.savedAssistant).toHaveBeenCalledWith(
         "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
         expect.stringContaining("I couldn't load your history right now."), expect.any(Array),
+        expect.objectContaining({ requestId: expect.any(String) }),
       );
       expect(logged).toHaveBeenCalledWith(expect.stringContaining("[preference memory lookup]"));
       expect(body).not.toContain("test-token");
@@ -257,6 +260,7 @@ describe("chat route dish claim safety", () => {
     expect(mocks.savedAssistant).toHaveBeenCalledWith(
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
       expect.stringContaining("Gulab Jamun - Rs 100, 20 min ETA"), expect.any(Array),
+      expect.objectContaining({ requestId: expect.any(String) }),
     );
   });
 

@@ -443,6 +443,35 @@ describe("order approval enforcement with a fake model", () => {
   });
 });
 
+describe("model step timeout", () => {
+  it("aborts a stalled model call and uses the failure callback", async () => {
+    const mcp = createMcpClient();
+    const ledger = new ApprovalLedger();
+    const failure = vi.fn(async () => undefined);
+    const model = new MockLanguageModelV4({
+      doStream: ({ abortSignal }) => new Promise((_, reject) => {
+        abortSignal?.addEventListener("abort", () => reject(abortSignal.reason), { once: true });
+      }),
+    });
+    const result = await streamGenieTurn({
+      model,
+      messages: [{ role: "user", content: "show me spicy food" }],
+      mcp,
+      ledger,
+      tools: await createGenieTools(mcp, ledger),
+      modelCallTimeoutMs: 5,
+      totalBudgetMs: 100,
+      requestId: "model-timeout-test",
+      onStreamFailure: failure,
+    });
+
+    await result.consumeStream();
+
+    expect(failure).toHaveBeenCalledOnce();
+    expect(mcp.close).toHaveBeenCalledOnce();
+  });
+});
+
 describe("model tool argument normalization", () => {
   it("drops null and blank optional search filters before calling MCP", async () => {
     const mcp = createMcpClient();

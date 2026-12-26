@@ -44,10 +44,12 @@ import {
   shouldLoadPreferenceMemory,
 } from "../../../server/preference-memory-context";
 import { createToolCallBudget } from "../../../server/tool-call-budget";
+import { createProviderFetch } from "../../../server/provider-retry-policy.js";
+import { isTimeoutError, runWithStepTimeout, StepTimeoutError } from "../../../server/step-timeouts.js";
 
 export const runtime = "nodejs";
 // Vercel's generally available maximum across Hobby, Pro, and Enterprise.
-export const maxDuration = 300;
+export const maxDuration = 120;
 
 function logBadRequest(reason: string): void {
   console.warn(`[api/chat] 400 ${reason}`);
@@ -71,6 +73,8 @@ function dishChoicesReply(choices: ReturnType<typeof buildDishChoices>, lead = "
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const turnStartedAt = Date.now();
+  const turnDeadline = turnStartedAt + 90_000;
   const requestId = crypto.randomUUID();
   const toolCallBudget = createToolCallBudget(6);
   const logDisconnect = (reason: unknown) => {
@@ -116,6 +120,25 @@ export async function POST(request: Request): Promise<Response> {
 
   const apiUrl = process.env.TWIGGY_API_URL ?? "http://127.0.0.1:3000";
   const { chatId, text } = parsedBody.request;
+  const apiTimeoutContext = { requestId, turnDeadline };
+  const collectedToolActivity: ServerToolActivity[] = [];
+  const callMcpTool = (
+    client: ReturnType<typeof createAuthenticatedMcpClient>["client"],
+    input: { name: string; arguments: Record<string, unknown> },
+    outerOptions?: { signal?: AbortSignal },
+  ) => toolCallBudget.run(() => runWithStepTimeout(
+    (signal) => client.callTool(input, {
+      signal: outerOptions?.signal ? AbortSignal.any([outerOptions.signal, signal]) : signal,
+    }),
+    {
+      stepName: `mcp ${input.name}`,
+      timeoutMs: 20_000,
+      turnDeadline,
+      requestId,
+      wakeupMessage: "The API is waking up. Please try again in a moment.",
+      redactionSecrets: [token],
+    },
+  ));
   const normalizedText = normalizeHindiText(text);
   let preferenceMemoryLookupFailed = false;
   let preferenceMemoryHasNoHistory = false;
@@ -123,7 +146,7 @@ export async function POST(request: Request): Promise<Response> {
   let preferenceMemoryPromptInstruction: string | undefined;
   let close: (() => Promise<void>) | undefined;
   try {
-    const storedChat = await loadPersistedChat(apiUrl, token, chatId);
+    const storedChat = await loadPersistedChat(apiUrl, token, chatId, apiTimeoutContext);
     if (!storedChat) {
       return NextResponse.json({ error: "This chat was not found." }, { status: 404 });
     }
@@ -146,6 +169,7 @@ export async function POST(request: Request): Promise<Response> {
       chatId,
       text,
       requestBudget,
+      apiTimeoutContext,
     );
     const ledger = getApprovalLedger(approvalSessionKey(token, chatId));
     if (savedUserMessage.requestBudgetLimit !== null) {
@@ -164,20 +188,23 @@ export async function POST(request: Request): Promise<Response> {
     const choiceResolution = resolveDishChoice(normalizedText, savedChoices);
     if (choiceResolution.status === "ask_again") {
       const reply = dishChoicesReply(savedChoices, "I couldn't map that to one of the listed choices. Please choose again:");
-      await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, [], apiTimeoutContext);
       return clarificationStreamResponse(reply);
     }
     if (choiceResolution.status === "selected") {
       const selectedChoices = choiceResolution.choices;
       if (new Set(selectedChoices.map((choice) => choice.restaurantId)).size !== 1) {
         const reply = "Those dishes are from different restaurants, and the cart can hold dishes from only one restaurant. Please choose one option.";
-        await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+        await saveAssistantChatMessage(apiUrl, token, chatId, reply, [], apiTimeoutContext);
         return clarificationStreamResponse(reply);
       }
-      const { client, transport } = createAuthenticatedMcpClient(token);
-      const activities: ServerToolActivity[] = [];
+      const { client, transport } = createAuthenticatedMcpClient(token, { requestId, turnDeadline });
+      const activities = collectedToolActivity;
       try {
-        await client.connect(transport);
+        await runWithStepTimeout(() => client.connect(transport), {
+          stepName: "mcp connect", timeoutMs: 20_000, turnDeadline, requestId,
+          wakeupMessage: "The API is waking up. Please try again in a moment.", redactionSecrets: [token],
+        });
         const quantity = ledger.getRequestQuantity() ?? 1;
         for (const choice of selectedChoices) {
           const input = {
@@ -188,7 +215,7 @@ export async function POST(request: Request): Promise<Response> {
               ? {}
               : { budgetLimit: ledger.getRequestBudgetLimit()! }),
           };
-          const result = await toolCallBudget.run(() => client.callTool({ name: "add_to_cart", arguments: input }));
+          const result = await callMcpTool(client, { name: "add_to_cart", arguments: input });
           const output = resultForActivity(result);
           activities.push({ callId: crypto.randomUUID(), name: "add_to_cart", input, output });
           const failure = activityError(output);
@@ -197,14 +224,17 @@ export async function POST(request: Request): Promise<Response> {
               ledger.recordCartChange();
             }
             const reply = `I couldn't add ${choice.name}: ${failure}`;
-            await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities);
+            await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities, apiTimeoutContext);
             return clarificationStreamResponse(reply);
           }
         }
         ledger.recordCartChange();
         const mcp: GenieMcpClient = {
-          listTools: () => client.listTools(),
-          callTool: (input) => toolCallBudget.run(() => client.callTool(input)),
+          listTools: () => runWithStepTimeout(() => client.listTools(), {
+            stepName: "mcp list tools", timeoutMs: 20_000, turnDeadline, requestId,
+            wakeupMessage: "The API is waking up. Please try again in a moment.", redactionSecrets: [token],
+          }),
+          callTool: (input, options) => callMcpTool(client, input, options),
           close: () => client.close(),
         };
         const previewActivity = await previewAfterCartChange(ledger, mcp, activities);
@@ -217,7 +247,7 @@ export async function POST(request: Request): Promise<Response> {
           ? ` Preview total: ₹${preview.total}, ETA ${preview.etaMinutes} min. Please review before approving.`
           : " The cart was updated.";
         const reply = `Added ${names}.${previewLine}`;
-        await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities);
+        await saveAssistantChatMessage(apiUrl, token, chatId, reply, activities, apiTimeoutContext);
         return clarificationStreamResponse(reply);
       } finally {
         await client.close();
@@ -231,13 +261,13 @@ export async function POST(request: Request): Promise<Response> {
     );
     if (clarification) {
       ledger.markClarificationAsked();
-      await saveAssistantChatMessage(apiUrl, token, chatId, clarification, []);
+      await saveAssistantChatMessage(apiUrl, token, chatId, clarification, [], apiTimeoutContext);
       return clarificationStreamResponse(clarification);
     }
 
     if (/^\s*menu\s*[.!?]*\s*$/i.test(normalizedText)) {
       const reply = "Which restaurant's menu would you like? I can also show nearby restaurants.";
-      await saveAssistantChatMessage(apiUrl, token, chatId, reply, []);
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, [], apiTimeoutContext);
       return clarificationStreamResponse(reply);
     }
 
@@ -254,12 +284,33 @@ export async function POST(request: Request): Promise<Response> {
 
     if (shouldLoadPreferenceMemory(text, isNewChat)) {
       try {
-        const memoryResponse = await fetch(`${apiUrl}/api/orders/memory`, {
-          headers: { authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
+        const memoryResponse = await runWithStepTimeout(
+          (signal) => fetch(`${apiUrl}/api/orders/memory`, {
+            headers: { authorization: `Bearer ${token}` },
+            cache: "no-store",
+            signal,
+          }),
+          {
+            stepName: "api preference memory",
+            timeoutMs: 20_000,
+            turnDeadline,
+            requestId,
+            wakeupMessage: "The API is waking up. Please try again in a moment.",
+            redactionSecrets: [token, apiUrl],
+          },
+        );
         if (!memoryResponse.ok) throw new Error(`Memory endpoint returned ${memoryResponse.status}.`);
-        const memoryResult: unknown = await memoryResponse.json();
+        const memoryResult: unknown = await runWithStepTimeout(
+          () => memoryResponse.json(),
+          {
+            stepName: "api preference memory response",
+            timeoutMs: 20_000,
+            turnDeadline,
+            requestId,
+            wakeupMessage: "The API is waking up. Please try again in a moment.",
+            redactionSecrets: [token, apiUrl],
+          },
+        );
         const memory = preferenceMemorySchema.safeParse(memoryResult);
         if (!memory.success) throw new Error("Memory response was invalid.");
         preferenceMemoryHasNoHistory = !memory.data.hasHistory;
@@ -271,7 +322,7 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
 
-    const { client, transport } = createAuthenticatedMcpClient(token);
+    const { client, transport } = createAuthenticatedMcpClient(token, { requestId, turnDeadline });
     let closed = false;
     close = async () => {
       if (!closed) {
@@ -280,12 +331,18 @@ export async function POST(request: Request): Promise<Response> {
       }
     };
     const mcp: GenieMcpClient = {
-      listTools: () => client.listTools(),
-      callTool: (input) => toolCallBudget.run(() => client.callTool(input)),
+      listTools: () => runWithStepTimeout(() => client.listTools(), {
+        stepName: "mcp list tools", timeoutMs: 20_000, turnDeadline, requestId,
+        wakeupMessage: "The API is waking up. Please try again in a moment.", redactionSecrets: [token],
+      }),
+      callTool: (input, options) => callMcpTool(client, input, options),
       close,
     };
-    await client.connect(transport);
-    const toolActivity: ServerToolActivity[] = [];
+    await runWithStepTimeout(() => client.connect(transport), {
+      stepName: "mcp connect", timeoutMs: 20_000, turnDeadline, requestId,
+      wakeupMessage: "The API is waking up. Please try again in a moment.", redactionSecrets: [token],
+    });
+    const toolActivity = collectedToolActivity;
     if (preferenceMemoryHasNoHistory) {
       const searchResult = await mcp.callTool({ name: "search_restaurants", arguments: {} });
       const searchOutput = resultForActivity(searchResult);
@@ -313,7 +370,7 @@ export async function POST(request: Request): Promise<Response> {
         ? dishChoicesReply(choices, "You don't have any order history yet. Here are some safe suggestions:")
           .replace(/Which would you like\?$/, "Want me to add one?")
         : "You don't have any order history yet, and I couldn't find safe suggestions right now.";
-      await saveAssistantChatMessage(apiUrl, token, chatId, reply, toolActivity);
+      await saveAssistantChatMessage(apiUrl, token, chatId, reply, toolActivity, apiTimeoutContext);
       return clarificationStreamResponse(reply);
     }
     const explicitDish = explicitDishSearchTerm(normalizedText);
@@ -359,7 +416,9 @@ export async function POST(request: Request): Promise<Response> {
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
     }, trustedSearchFilters);
-    const model = createGenieLanguageModel(modelConfiguration);
+    const model = createGenieLanguageModel(modelConfiguration, {
+      fetch: createProviderFetch({ requestId, turnDeadline, redactionSecrets: [token] }),
+    });
     const result = await streamGenieTurn({
       model,
       messages,
@@ -371,16 +430,20 @@ export async function POST(request: Request): Promise<Response> {
       preferenceMemoryData,
       preferenceMemoryInstruction: preferenceMemoryPromptInstruction,
       requestId,
+      totalBudgetMs: Math.max(1, turnDeadline - Date.now()),
       onStreamFailure: async (error) => {
         if (assistantSaved) return;
         const dishFallback = toolResultFallbackReply(toolActivity);
         const failedTool = toolActivity.find((activity) => activityError(activity.output));
         const toolReason = failedTool ? activityError(failedTool.output) : null;
+        const mcpWakingUp = error instanceof StepTimeoutError && error.stepName.startsWith("mcp ");
         safeAssistantText = dishFallback.startsWith("Available dish options:")
-          ? `Genie could not finish its reply, but the tool results include these options:\n\n${dishFallback}`
-          : toolReason
-            ? `The tool call failed: ${toolReason}. Please try again.`
-            : "Genie could not finish its reply. Please try again.";
+          ? `${mcpWakingUp ? "The API is waking up" : "Genie could not finish its reply"}. These tool results are available:\n\n${dishFallback}`
+          : mcpWakingUp
+            ? "The API is waking up. Please try again in a moment."
+            : toolReason
+              ? `The tool call failed: ${toolReason}. Please try again.`
+              : "Genie could not finish its reply. Please try again.";
         logRedactedError(`genie fallback after stream failure requestId=${requestId}`, error, [
           token,
           process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
@@ -388,7 +451,7 @@ export async function POST(request: Request): Promise<Response> {
           process.env.DATABASE_URL ?? "",
         ]);
         try {
-          await saveAssistantChatMessage(apiUrl, token, chatId, safeAssistantText, toolActivity);
+          await saveAssistantChatMessage(apiUrl, token, chatId, safeAssistantText, toolActivity, { requestId });
           assistantSaved = true;
         } catch (saveError) {
           logRedactedError(`persist fallback requestId=${requestId}`, saveError, [token, apiUrl]);
@@ -518,6 +581,7 @@ export async function POST(request: Request): Promise<Response> {
             chatId,
             safeAssistantText,
             toolActivity,
+            { requestId },
           );
           assistantSaved = true;
         } catch (error) {
@@ -573,6 +637,18 @@ export async function POST(request: Request): Promise<Response> {
           process.env.DATABASE_URL ?? "",
         ]);
       }
+    }
+    if (isTimeoutError(error)) {
+      const toolReply = toolResultFallbackReply(collectedToolActivity);
+      const reply = toolReply.startsWith("Available dish options:")
+        ? `This turn reached its time limit. Here are the tool-verified results so far:\n\n${toolReply}`
+        : "This turn reached its time limit. Please retry.";
+      try {
+        await saveAssistantChatMessage(apiUrl, token, chatId, reply, collectedToolActivity, { requestId });
+      } catch (saveError) {
+        logRedactedError(`persist timeout reply requestId=${requestId}`, saveError, [token, apiUrl]);
+      }
+      return clarificationStreamResponse(reply);
     }
     return NextResponse.json(
       { error: "Genie could not complete this request. Check the server logs." },

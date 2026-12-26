@@ -1,5 +1,52 @@
 import { z } from "zod";
 import type { ServerToolActivity } from "./genie-agent";
+import { runWithStepTimeout } from "./step-timeouts.js";
+
+export interface ChatApiTimeoutContext {
+  requestId: string;
+  turnDeadline?: number;
+}
+
+const noDeadlineContext: ChatApiTimeoutContext = { requestId: "chat-storage" };
+
+async function apiFetch(
+  url: string,
+  init: RequestInit,
+  context: ChatApiTimeoutContext,
+  stepName: string,
+  token: string,
+): Promise<Response> {
+  return runWithStepTimeout(
+    (signal) => fetch(url, { ...init, signal }),
+    {
+      stepName: `api ${stepName}`,
+      timeoutMs: 20_000,
+      requestId: context.requestId,
+      turnDeadline: context.turnDeadline,
+      wakeupMessage: "The API is waking up. Please try again in a moment.",
+      redactionSecrets: [token, url],
+    },
+  );
+}
+
+async function readJsonWithTimeout(
+  response: Response,
+  context: ChatApiTimeoutContext,
+  stepName: string,
+  token: string,
+): Promise<unknown> {
+  return runWithStepTimeout(
+    () => responseJson(response),
+    {
+      stepName: `api ${stepName} response`,
+      timeoutMs: 20_000,
+      requestId: context.requestId,
+      turnDeadline: context.turnDeadline,
+      wakeupMessage: "The API is waking up. Please try again in a moment.",
+      redactionSecrets: [token],
+    },
+  );
+}
 
 const storedMessageSchema = z.object({
   id: z.string().uuid(),
@@ -62,15 +109,19 @@ export async function loadPersistedChat(
   apiUrl: string,
   token: string,
   chatId: string,
+  context: ChatApiTimeoutContext = noDeadlineContext,
 ): Promise<PersistedChatHistory | null> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiUrl}/api/chats/${encodeURIComponent(chatId)}/messages`,
     {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
     },
+    context,
+    "load chat history",
+    token,
   );
-  const body = await responseJson(response);
+  const body = await readJsonWithTimeout(response, context, "load chat history", token);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(errorText(body));
   const parsed = historySchema.safeParse(body);
@@ -86,8 +137,9 @@ export async function saveUserChatMessage(
   chatId: string,
   content: string,
   requestBudgetLimit?: number,
+  context: ChatApiTimeoutContext = noDeadlineContext,
 ): Promise<PersistedUserChatMessage> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiUrl}/api/chats/${encodeURIComponent(chatId)}/messages`,
     {
       method: "POST",
@@ -101,8 +153,11 @@ export async function saveUserChatMessage(
       }),
       cache: "no-store",
     },
+    context,
+    "save user message",
+    token,
   );
-  const body = await responseJson(response);
+  const body = await readJsonWithTimeout(response, context, "save user message", token);
   if (!response.ok) throw new Error(errorText(body));
   const parsed = appendedUserMessageSchema.safeParse(body);
   if (!parsed.success || parsed.data.message.role !== "user") {
@@ -120,8 +175,9 @@ export async function saveAssistantChatMessage(
   chatId: string,
   content: string,
   toolActivity: ServerToolActivity[],
+  context: ChatApiTimeoutContext = noDeadlineContext,
 ): Promise<PersistedChatMessage> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiUrl}/api/chats/${encodeURIComponent(chatId)}/assistant`,
     {
       method: "POST",
@@ -132,8 +188,11 @@ export async function saveAssistantChatMessage(
       body: JSON.stringify({ content, toolActivity }),
       cache: "no-store",
     },
+    context,
+    "save assistant message",
+    token,
   );
-  const body = await responseJson(response);
+  const body = await readJsonWithTimeout(response, context, "save assistant message", token);
   if (!response.ok) throw new Error(errorText(body));
   const parsed = appendedAssistantMessageSchema.safeParse(body);
   if (!parsed.success || parsed.data.message.role !== "assistant") {

@@ -340,6 +340,11 @@ function ChatConversation({
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("\n") ?? "";
+  const latestAssistantText = [...messages].reverse().find((message) => message.role === "assistant")?.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n") ?? "";
+  const retryableTimeoutReply = /(?:turn reached its time limit|could not finish its reply|api is waking up)/i.test(latestAssistantText);
   const visiblePreview = viewState.preview &&
     viewState.preview.confirmationId !== dismissedPreviewId &&
     !placedOrder
@@ -845,9 +850,11 @@ function ChatConversation({
             {status === "submitted" ? "Sending your message..." : "Genie is responding..."}
           </p>
         )}
-        {error && (
+        {(error || retryableTimeoutReply) && (
           <div className="chat-error" role="alert">
-            <p>Chat could not be completed. Your tool results and any saved reply are still available in this chat.</p>
+            <p>{error
+              ? "Chat could not be completed. Your tool results and any saved reply are still available in this chat."
+              : "This request timed out. The saved tool results are available; you can retry."}</p>
             <button
               className="button-secondary"
               disabled={!retryText || isBusy || placingOrder || historyLoading}
