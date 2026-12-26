@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractRequestedQuantity, isHinglish, replyStyleInstruction } from "./hinglish.js";
+import { extractRequestedQuantity, isHinglish, replyStyleInstruction } from "./hinglish";
 
 describe("Roman-script Hinglish support", () => {
   it("detects Hinglish and selects the matching reply style", () => {

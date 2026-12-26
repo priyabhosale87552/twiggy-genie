@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { GenieMcpClient, ServerToolActivity } from "./genie-agent";
-import { ApprovalLedger } from "./approval-ledger.js";
+import { ApprovalLedger } from "./approval-ledger";
 import { isExplicitOrderRefusal } from "../lib/order-approval-text";
 
 export type DirectOrderConfirmationResult =

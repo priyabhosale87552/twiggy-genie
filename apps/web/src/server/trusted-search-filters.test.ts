@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeModelSearchFilters, trustedSearchFiltersFromUserMessages } from "./trusted-search-filters.js";
+import { sanitizeModelSearchFilters, trustedSearchFiltersFromUserMessages } from "./trusted-search-filters";
 
 describe("trusted search filters", () => {
   it.each([

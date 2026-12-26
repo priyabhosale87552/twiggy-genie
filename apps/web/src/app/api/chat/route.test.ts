@@ -94,7 +94,7 @@ vi.mock("../../../server/genie-agent", () => ({
 }));
 vi.mock("../../../server/order-confirmation", () => ({ previewAfterCartChange: async () => null }));
 
-import { POST } from "./route.js";
+import { POST } from "./route";
 
 describe("chat route dish claim safety", () => {
   beforeEach(() => {

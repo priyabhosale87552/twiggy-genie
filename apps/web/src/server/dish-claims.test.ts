@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { enforceDishClaimFields, replaceTextDeltasInUiStream, toolResultFallbackReply } from "./dish-claims.js";
+import { enforceDishClaimFields, replaceTextDeltasInUiStream, toolResultFallbackReply } from "./dish-claims";
 
 describe("dish claim enforcement", () => {
   const activities = [{

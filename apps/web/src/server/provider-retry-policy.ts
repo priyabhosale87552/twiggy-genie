@@ -1,4 +1,4 @@
-import { runWithStepTimeout } from "./step-timeouts.js";
+import { runWithStepTimeout } from "./step-timeouts";
 
 export const MAX_PROVIDER_RETRY_WAIT_MS = 10_000;
 

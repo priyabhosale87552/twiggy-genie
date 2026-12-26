@@ -1,16 +1,16 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
-import { unsupportedDishDescription } from "./dish-claims.js";
-import { ApprovalLedger } from "./approval-ledger.js";
+import { unsupportedDishDescription } from "./dish-claims";
+import { ApprovalLedger } from "./approval-ledger";
 import {
   createGenieTools,
   streamGenieTurn,
   type GenieMcpClient,
   type McpToolResult,
   type ServerToolActivity,
-} from "./genie-agent.js";
-import { previewAfterCartChange } from "./order-confirmation.js";
-import { trustedSearchFiltersFromUserMessages } from "./trusted-search-filters.js";
+} from "./genie-agent";
+import { previewAfterCartChange } from "./order-confirmation";
+import { trustedSearchFiltersFromUserMessages } from "./trusted-search-filters";
 
 const toolNames = [
   "search_restaurants",

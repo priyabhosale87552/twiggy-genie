@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getApprovalLedger } from "./approval-ledger.js";
+import { getApprovalLedger } from "./approval-ledger";
 import { approvalSessionKey } from "./chat-session";
 
 describe("chat-scoped approval storage", () => {

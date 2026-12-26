@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApprovalLedger } from "./approval-ledger.js";
+import { ApprovalLedger } from "./approval-ledger";
 import {
   createPendingOrderPreview,
   confirmPendingOrder,

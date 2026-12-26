@@ -1,4 +1,4 @@
-import type { DishChoice } from "./dish-choices.js";
+import type { DishChoice } from "./dish-choices";
 
 export function shouldCompleteOrderRequest(text: string, unavailable: boolean): boolean {
   return !unavailable &&

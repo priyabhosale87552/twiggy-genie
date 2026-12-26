@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createProviderFetch, providerRetryDelayMs } from "./provider-retry-policy.js";
-import { runWithStepTimeout, TurnBudgetExceededError } from "./step-timeouts.js";
+import { createProviderFetch, providerRetryDelayMs } from "./provider-retry-policy";
+import { runWithStepTimeout, TurnBudgetExceededError } from "./step-timeouts";
 
 describe("chat step deadlines", () => {
   it("fails a stalled MCP call with the waking-up message and logs its step and elapsed time", async () => {

@@ -1,4 +1,4 @@
-import type { PreferenceMemoryView } from "../lib/preference-memory.js";
+import type { PreferenceMemoryView } from "../lib/preference-memory";
 
 const USUAL_REQUEST = /\b(?:my usual|the usual|same as last time|usual order)\b/i;
 const EXPLICIT_ADD = /\b(?:add|put|include)\b.{0,32}\b(?:my usual|the usual|usual order|same as last time)\b/i;

@@ -1,4 +1,4 @@
-import { logRedactedError } from "./redacted-error.js";
+import { logRedactedError } from "./redacted-error";
 
 export class StepTimeoutError extends Error {
   constructor(message: string, readonly stepName: string) {
@@ -32,10 +32,10 @@ export async function runWithStepTimeout<T>(
   },
 ): Promise<T> {
   const startedAt = Date.now();
-  const hasTurnDeadline = options.turnDeadline !== undefined;
-  const remaining = !hasTurnDeadline
-    ? options.timeoutMs
-    : options.turnDeadline - startedAt;
+  let remaining = options.timeoutMs;
+  if (options.turnDeadline !== undefined) {
+    remaining = options.turnDeadline - startedAt;
+  }
   if (remaining <= 0) {
     const error = new TurnBudgetExceededError(options.stepName);
     logRedactedError(`timeout step=${options.stepName} elapsedMs=0 requestId=${options.requestId}`, error, options.redactionSecrets);
@@ -43,7 +43,7 @@ export async function runWithStepTimeout<T>(
   }
 
   const stepLimit = Math.min(options.timeoutMs, remaining);
-  const turnLimitWon = hasTurnDeadline && remaining <= options.timeoutMs;
+  const turnLimitWon = options.turnDeadline !== undefined && remaining <= options.timeoutMs;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {

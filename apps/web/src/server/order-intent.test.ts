@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { selectOrderCandidate, shouldCompleteOrderRequest } from "./order-intent.js";
+import { selectOrderCandidate, shouldCompleteOrderRequest } from "./order-intent";
 
 const choices = [
   { position: 1, dishId: "D1", restaurantId: "R1", restaurantName: "One", name: "Spicy Dish", price: 200, spiceLevel: 4 },

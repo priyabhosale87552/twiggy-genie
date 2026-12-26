@@ -1,4 +1,4 @@
-import type { ServerToolActivity } from "./genie-agent.js";
+import type { ServerToolActivity } from "./genie-agent";
 
 const variantExplanationPattern = /\b(?:regular|large|special|combo)\b\)?\s+(?:is|means|includes|contains|comes with|has)\b/i;
 

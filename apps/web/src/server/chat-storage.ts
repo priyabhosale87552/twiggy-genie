@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ServerToolActivity } from "./genie-agent";
-import { runWithStepTimeout } from "./step-timeouts.js";
+import { runWithStepTimeout } from "./step-timeouts";
 
 export interface ChatApiTimeoutContext {
   requestId: string;

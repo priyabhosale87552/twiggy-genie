@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dishUnavailableReply, explicitDishSearchTerm, hasConcreteCatalogGoal } from "./dish-search-reply.js";
+import { dishUnavailableReply, explicitDishSearchTerm, hasConcreteCatalogGoal } from "./dish-search-reply";
 
 describe("code-built unavailable dish replies", () => {
   it("extracts direct dish requests while leaving vague meal goals to the agent", () => {

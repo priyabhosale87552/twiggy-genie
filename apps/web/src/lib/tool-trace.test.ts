@@ -3,7 +3,7 @@ import {
   formatToolTraceDetails,
   summarizeToolCall,
   toolTraceState,
-} from "./tool-trace.js";
+} from "./tool-trace";
 
 describe("tool trace summaries", () => {
   it("summarizes restaurant searches with the dish, city, and result count", () => {

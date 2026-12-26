@@ -44,8 +44,8 @@ import {
   shouldLoadPreferenceMemory,
 } from "../../../server/preference-memory-context";
 import { createToolCallBudget } from "../../../server/tool-call-budget";
-import { createProviderFetch } from "../../../server/provider-retry-policy.js";
-import { isTimeoutError, runWithStepTimeout, StepTimeoutError } from "../../../server/step-timeouts.js";
+import { createProviderFetch } from "../../../server/provider-retry-policy";
+import { isTimeoutError, runWithStepTimeout, StepTimeoutError } from "../../../server/step-timeouts";
 
 export const runtime = "nodejs";
 // Vercel's generally available maximum across Hobby, Pro, and Enterprise.

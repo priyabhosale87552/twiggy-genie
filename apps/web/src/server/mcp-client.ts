@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { loadWebEnvironment } from "./env";
-import { createTimedFetch } from "./step-timeouts.js";
+import { createTimedFetch } from "./step-timeouts";
 
 loadWebEnvironment();
 

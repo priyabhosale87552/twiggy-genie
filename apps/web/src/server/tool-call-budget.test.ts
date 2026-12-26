@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createToolCallBudget } from "./tool-call-budget.js";
+import { createToolCallBudget } from "./tool-call-budget";
 
 describe("chat tool-call budget", () => {
   it("allows at most six calls across the whole turn", async () => {

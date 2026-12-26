@@ -1,9 +1,9 @@
 import { standardizePrompt } from "ai/internal";
 import type { ModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
-import { ApprovalLedger } from "./approval-ledger.js";
-import { buildGeniePrompt } from "./genie-agent.js";
-import { preferenceMemoryContext, preferenceMemoryInstruction } from "./preference-memory-context.js";
+import { ApprovalLedger } from "./approval-ledger";
+import { buildGeniePrompt } from "./genie-agent";
+import { preferenceMemoryContext, preferenceMemoryInstruction } from "./preference-memory-context";
 
 describe("Genie SDK prompt construction", () => {
   const cases: Array<{

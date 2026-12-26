@@ -10,11 +10,11 @@ import { z } from "zod";
 import {
   ApprovalLedger,
   type PlacementAuthorization,
-} from "./approval-ledger.js";
+} from "./approval-ledger";
 import { logRedactedError } from "./redacted-error";
 import { replyStyleInstruction } from "./hinglish";
 import { sanitizeModelSearchFilters, type TrustedSearchFilters } from "./trusted-search-filters";
-import { isTimeoutError } from "./step-timeouts.js";
+import { isTimeoutError } from "./step-timeouts";
 
 export interface McpToolResult {
   isError?: boolean;

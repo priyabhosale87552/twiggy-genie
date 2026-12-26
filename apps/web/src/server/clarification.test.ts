@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   clarificationForFoodRequest,
   clarificationStreamResponse,
-} from "./clarification.js";
+} from "./clarification";
 
 describe("food request clarification gate", () => {
   it("requires one clarification for vague requests before tools are created", () => {

@@ -5,7 +5,7 @@ vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: mocks.token }) }),
 }));
 
-import { POST } from "./route.js";
+import { POST } from "./route";
 
 describe("POST /api/auth/logout", () => {
   it("revokes the bearer token upstream, clears the cookie, and redirects to login", async () => {
