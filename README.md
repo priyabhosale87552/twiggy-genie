@@ -137,8 +137,59 @@ The API exposes the tools over Streamable HTTP at `POST /mcp`. Every request req
 
 ## Eval results
 
-TBD
+Run on the local stack with google / gemini-3.5-flash-lite. 26 intents (the first 25
+sample intents plus intent 41, a high-value case in Hyderabad), run in four
+batches on 26 December 2026 because of free-tier daily model limits. The
+per-intent console output of every batch is in `evals/run-log.md`. The
+runner is `npm run eval` (see `evals/README.md`) and judges persisted
+database state and recorded tool calls, not the model's wording.
 
+| Metric | Result |
+|---|---|
+| Task success | 22/26 (84.6%) |
+| Constraint violations | 0 in the last batch's report (batch 4, the only report file kept; each batch overwrote the previous one) |
+| Average tool calls | 5.7 per intent (149 in total) |
+| Average latency | about 20.5 s per intent |
+| Estimated cost | $0.004029 USD for batch 4 (an estimate from token counts, not provider billing) |
+
+Four of the intents (4, 11, 18 and 25) are ambiguous requests such as
+"something nice". They are answered by a code gate with no model call, so
+they cost nothing and passed in 4 to 8 seconds.
+
+### Failures
+
+| Intent | Request | Observed |
+|---|---|---|
+| 1 | Spicy veg under ₹300 in 30 minutes, no peanuts (Bengaluru) | Used all 12 tool calls and did not finish |
+| 2 | Light Jain lunch (Mumbai) | Used all 12 tool calls and did not finish |
+| 5 | 10 paneer biryanis (Pune) | No tool calls. Pune has no Paneer Biryani in the dataset |
+| 15 | Chicken biryani for two (Delhi) | No tool calls. Delhi has no Chicken Biryani in the dataset |
+
+Intents 1 and 2 are a model weakness: the model kept searching and loading
+menus until the per-turn tool-call limit instead of choosing a dish. Intents
+5 and 15 ask for a dish that the city does not sell, so the correct outcome
+is to say so and offer a safe alternative from the same family. In these two
+runs the scorer found no menu-backed alternative in the answer, so they are
+counted as failures. I have not changed the scoring to make them pass.
+
+### Fixes made during the project
+
+- **"Something nice" acted before asking.** Intent 4 first failed because the
+  model started cart tools before asking a question. The clarification is now
+  a code gate that runs before any tools exist for that turn.
+- **A different spelling made a dish "unavailable".** "kadhai" and "karahi"
+  did not match "Kadai Paneer", so Genie said it was not sold. Dish matching
+  is now tolerant of spelling variants and happens in the shared service.
+- **Listed options could fail when chosen.** Search and the cart used different
+  filters. All listings and adds now use one shared eligibility function.
+
+### Known limits
+
+- Free-tier model quotas limit how often the full set can be run per day.
+  Use `--resume` to continue after a quota stop.
+- Free hosting sleeps when idle, so the first request may be slow. A monitor
+  pings `/health` every five minutes.
+- The clarification gate is pattern-based, so unusual phrasings may reach the model.
 ## Deployment
 
 Deploy the API and web app as separate Node services from the repository root so npm workspaces can resolve their dependencies. Both use the host-provided `PORT`.

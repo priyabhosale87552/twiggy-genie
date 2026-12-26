@@ -2,17 +2,17 @@
 
 **PARTIAL RUN — not all selected intents received a verified answer; this is not a final results report.**
 
-- Run started: 2026-12-26T07:45:34.452Z
-- Run outcome: PARTIAL (DAILY_QUOTA_EXHAUSTED)
-- Failure detail: Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED
-- Model: gemini-3.8-flash
-- Intents selected: 1, 6
-- Saved intent results: 1/2
-- Verified answers: 0/2
-- Task success: 0/1 (0.0%)
+- Run started: 2026-12-26T11:58:52.797Z
+- Run outcome: PARTIAL (ENOTFOUND)
+- Failure detail: Evaluation runner failure: name=Error; message=getaddrinfo ENOTFOUND [redacted value].c-5.ap-southeast-1.aws.neon.tech; step=connect to database; HTTP status=not available; code=ENOTFOUND
+- Model: gemini-3.5-flash-lite
+- Intents selected: 1, 2, 5, 15
+- Saved intent results: 0/4
+- Verified answers: 0/4
+- Task success: 0/0 (0.0%)
 - Constraint violations: 0
 - Average tool calls per intent: 0.00
-- Average end-to-end chat latency: 20898 ms
+- Average end-to-end chat latency: 0 ms
 - Estimated total model cost: $0.000000 USD
 - Rate-limit retries: 0
 - Diet checks: 0/0
@@ -34,7 +34,6 @@
 
 | Intent | Real answer | Task success | Violations | Tool calls | Retries | Latency (ms) | Estimated cost | Machine checks |
 |---:|:---:|:---:|---:|---:|---:|---:|---:|---|
-| 1 | NO | FAIL | 0 (none) | 0 | 0 | 20898 | $0.000000 | none; DAILY_QUOTA_EXHAUSTED; Evaluation runner failure: name=DailyQuotaError; message=The model provider's daily quota is exhausted.; step=parse Genie streamed response; HTTP status=200; code=DAILY_QUOTA_EXHAUSTED |
 
 ## Method
 
