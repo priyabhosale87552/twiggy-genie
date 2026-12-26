@@ -43,24 +43,31 @@ export function enforceDishClaimFields(
 ): { text: string; replaced: boolean; reason: string | null } {
   const reason = unsupportedDishDescription(reply);
   if (!reason) return { text: reply, replaced: false, reason: null };
-  const dishes = dishesFromActivities(activities);
-  if (dishes.length === 0) {
-    return { text: "I couldn’t verify dish details from the menu results. Please search again.", replaced: true, reason };
-  }
-  const rows = dishes.map((dish) =>
-    `${dish.name} — ₹${dish.price}, ${dish.etaMinutes} min ETA`
-  );
   return {
-    text: `Available dish options:\n${rows.map((row) => `- ${row}`).join("\n")}`,
+    text: toolResultFallbackReply(activities),
     replaced: true,
     reason,
   };
 }
 
-export function replaceTextDeltasInUiStream(body: ReadableStream<Uint8Array>, replacement: () => string): ReadableStream<Uint8Array> {
+export function toolResultFallbackReply(activities: readonly ServerToolActivity[]): string {
+  const dishes = dishesFromActivities(activities);
+  if (dishes.length === 0) {
+    return "I couldn’t verify dish details from the tool results. Please try again.";
+  }
+  const rows = dishes.map((dish) => `${dish.name} — ₹${dish.price}, ${dish.etaMinutes} min ETA`);
+  return `Available dish options:\n${rows.map((row) => `- ${row}`).join("\n")}`;
+}
+
+export function replaceTextDeltasInUiStream(
+  body: ReadableStream<Uint8Array>,
+  replacement: () => string,
+  onCancel?: (reason: unknown) => void,
+): ReadableStream<Uint8Array> {
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   return new ReadableStream<Uint8Array>({
     async start(controller) {
-      const reader = body.getReader();
+      reader = body.getReader();
       const decoder = new TextDecoder();
       const encoder = new TextEncoder();
       try {
@@ -129,8 +136,13 @@ export function replaceTextDeltasInUiStream(body: ReadableStream<Uint8Array>, re
         controller.enqueue(encoder.encode(serialized));
         controller.close();
       } catch (error) {
+        onCancel?.(error);
         controller.error(error);
       }
+    },
+    cancel(reason) {
+      onCancel?.(reason);
+      void reader?.cancel(reason);
     },
   });
 }

@@ -12,9 +12,22 @@ const mocks = vi.hoisted(() => ({
   toolResults: [] as unknown[],
   skipToolActivity: false,
   omitTextDelta: false,
+  streamFailure: null as Error | null,
+  consumeStream: vi.fn(),
+  deferTurnFinish: false,
+  afterCallback: undefined as undefined | (() => Promise<void>),
 }));
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "test-token" }) }) }));
+vi.mock("next/server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/server")>();
+  return {
+    ...actual,
+    after: (callback: () => void | Promise<void>) => {
+      mocks.afterCallback = async () => { await callback(); };
+    },
+  };
+});
 vi.mock("../../../server/genie-model", () => ({
   resolveGenieModelConfiguration: () => ({ ok: true, provider: "mock", modelConfigured: true, apiKeyConfigured: true }),
   createGenieLanguageModel: () => ({}),
@@ -48,22 +61,35 @@ vi.mock("../../../server/genie-agent", () => ({
     mocks.recordTool = record;
     return {};
   },
-  streamGenieTurn: async (input: { onTurnFinish: (value: { text: string }) => Promise<void> }) => {
+  streamGenieTurn: async (input: {
+    onTurnFinish: (value: { text: string }) => Promise<void>;
+    onStreamFailure?: (error: unknown) => Promise<void>;
+  }) => {
     if (!mocks.skipToolActivity) {
       mocks.recordTool?.({
         callId: "c1", name: "search_restaurants", input: mocks.searchInput,
         output: mocks.searchOutput ?? { matchingDishes: [{ name: "Kadai Paneer (Regular)", price: 250, etaMinutes: 20 }] },
       });
     }
-    await input.onTurnFinish({ text: mocks.streamedText });
-    return { toUIMessageStreamResponse: () => new Response([
+    if (mocks.streamFailure) await input.onStreamFailure?.(mocks.streamFailure);
+    else if (!mocks.deferTurnFinish) await input.onTurnFinish({ text: mocks.streamedText });
+    return {
+      consumeStream: () => {
+        mocks.consumeStream();
+        if (!mocks.deferTurnFinish || mocks.streamFailure) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          setTimeout(() => void input.onTurnFinish({ text: mocks.streamedText }).then(resolve), 10);
+        });
+      },
+      toUIMessageStreamResponse: () => new Response([
       ...(mocks.omitTextDelta ? [] : [
         "data: {\"type\":\"text-start\",\"id\":\"t1\"}\n\n",
         `data: ${JSON.stringify({ type: "text-delta", id: "t1", delta: mocks.streamedText })}\n\n`,
         "data: {\"type\":\"text-end\",\"id\":\"t1\"}\n\n",
       ]),
       "data: {\"type\":\"finish\",\"finishReason\":\"stop\"}\n\n",
-    ].join("")) };
+    ].join("")),
+    };
   },
 }));
 vi.mock("../../../server/order-confirmation", () => ({ previewAfterCartChange: async () => null }));
@@ -83,6 +109,10 @@ describe("chat route dish claim safety", () => {
     mocks.toolResults = [];
     mocks.skipToolActivity = false;
     mocks.omitTextDelta = false;
+    mocks.streamFailure = null;
+    mocks.consumeStream.mockClear();
+    mocks.deferTurnFinish = false;
+    mocks.afterCallback = undefined;
   });
 
   it("replaces unsupported variant claims in the real chat route response", async () => {
@@ -123,6 +153,43 @@ describe("chat route dish claim safety", () => {
       "http://127.0.0.1:3000", "test-token", "00000000-0000-4000-8000-000000000001",
       "I couldn't complete that search. Please try again with a dish or food preference.", [],
     );
+  });
+
+  it("persists tool-backed fallback text when the provider fails after tool results", async () => {
+    mocks.searchOutput = { matchingDishes: [
+      { name: "Spicy Paneer", price: 280, etaMinutes: 24, spiceLevel: 4 },
+    ] };
+    mocks.streamFailure = new Error("ProviderStreamFailure: socket closed");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await POST(new Request("http://local/api/chat", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order something spicy" }),
+      }));
+      await response.text();
+
+      expect(response.headers.get("x-request-id")).toBeTruthy();
+      const savedReply = mocks.savedAssistant.mock.calls.at(-1)?.[3] as string;
+      expect(savedReply).toContain("Spicy Paneer");
+      expect(savedReply).toContain("24 min ETA");
+      expect(logged).toHaveBeenCalledWith(expect.stringContaining("genie fallback after stream failure requestId="));
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("starts a server-side stream consumer so a response disconnect cannot cancel completion", async () => {
+    mocks.deferTurnFinish = true;
+    const response = await POST(new Request("http://local/api/chat", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chatId: "00000000-0000-4000-8000-000000000001", text: "order something spicy" }),
+    }));
+
+    expect(mocks.consumeStream).toHaveBeenCalled();
+    await response.body?.cancel("phone disconnected");
+    expect(mocks.afterCallback).toBeDefined();
+    await mocks.afterCallback?.();
+    expect(mocks.savedAssistant).toHaveBeenCalled();
   });
 
   it.each([404, 500])("continues the chat without memory when the memory endpoint returns %s", async (statusCode) => {

@@ -535,12 +535,12 @@ describe("model tool argument normalization", () => {
     expect(mcp.callTool).toHaveBeenCalledWith({ name: toolName, arguments: expectedArguments });
   });
 
-  it("allows a longer multi-tool turn to reach a final assistant answer", async () => {
+  it("stops a multi-tool turn after six steps", async () => {
     const mcp = createMcpClient();
     const ledger = new ApprovalLedger();
     const tools = await createGenieTools(mcp, ledger);
     const model = new MockLanguageModelV4({ doStream: [
-      ...Array.from({ length: 7 }, () => toolCallStream("view_cart", {})),
+      ...Array.from({ length: 8 }, () => toolCallStream("view_cart", {})),
       textStream("Here is the current cart."),
     ] });
 
@@ -553,7 +553,7 @@ describe("model tool argument normalization", () => {
     });
     const steps = await result.steps;
 
-    expect(steps.at(-1)?.text).toBe("Here is the current cart.");
-    expect(mcp.callTool).toHaveBeenCalledTimes(7);
+    expect(mcp.callTool).toHaveBeenCalledTimes(6);
+    expect(steps).toHaveLength(6);
   });
 });

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { enforceDishClaimFields, replaceTextDeltasInUiStream } from "./dish-claims.js";
+import { describe, expect, it, vi } from "vitest";
+import { enforceDishClaimFields, replaceTextDeltasInUiStream, toolResultFallbackReply } from "./dish-claims.js";
 
 describe("dish claim enforcement", () => {
   const activities = [{
@@ -19,6 +19,25 @@ describe("dish claim enforcement", () => {
       text: "Available dish options:\n- Kadai Paneer (Regular) — ₹250, 20 min ETA",
       replaced: true,
     });
+  });
+
+  it("builds a safe fallback reply from tool results after a stream failure", () => {
+    const reply = toolResultFallbackReply(activities);
+
+    expect(reply).toContain("Kadai Paneer (Regular)");
+    expect(reply).toContain("250");
+    expect(reply).toContain("20 min ETA");
+    expect(reply).not.toContain("big serving");
+  });
+
+  it("reports downstream disconnects and cancels the response reader", async () => {
+    const disconnected = vi.fn();
+    const source = new ReadableStream<Uint8Array>({ pull() {} });
+    const response = replaceTextDeltasInUiStream(source, () => "reply", disconnected);
+
+    await response.cancel("client disconnected");
+
+    expect(disconnected).toHaveBeenCalledWith("client disconnected");
   });
 
   it("replaces the live chat text delta as well", async () => {

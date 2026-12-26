@@ -380,6 +380,8 @@ export async function streamGenieTurn(input: {
   onTurnFinish?: (result: { text: string }) => Promise<void>;
   preferenceMemoryData?: string;
   preferenceMemoryInstruction?: string;
+  requestId?: string;
+  onStreamFailure?: (error: unknown) => Promise<void>;
 }) {
   const tools = input.tools ?? await createGenieTools(input.mcp, input.ledger);
   const prompt = buildGeniePrompt(input);
@@ -400,7 +402,7 @@ export async function streamGenieTurn(input: {
     messages: prompt.messages,
     instructions: prompt.instructions,
     tools,
-    stopWhen: isStepCount(10),
+    stopWhen: isStepCount(6),
     onFinish: async ({ text }) => {
       if (text.includes("?")) {
         input.ledger.markClarificationAsked();
@@ -412,13 +414,17 @@ export async function streamGenieTurn(input: {
       }
     },
     onError: async ({ error }) => {
-      logRedactedError("genie stream", error, [
+      logRedactedError(`genie stream failure requestId=${input.requestId ?? "unknown"}`, error, [
         ...(input.redactionSecrets ?? []),
         process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
         process.env.GROQ_API_KEY ?? "",
         process.env.DATABASE_URL ?? "",
       ]);
-      await closeMcp();
+      try {
+        await input.onStreamFailure?.(error);
+      } finally {
+        await closeMcp();
+      }
     },
   });
 }

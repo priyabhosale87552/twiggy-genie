@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 import { cookies } from "next/headers";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { TOKEN_COOKIE } from "../../../lib/auth-route";
 import { getApprovalLedger } from "../../../server/approval-ledger";
 import {
@@ -15,7 +15,7 @@ import {
   resolveGenieModelConfiguration,
 } from "../../../server/genie-model";
 import { logRedactedError } from "../../../server/redacted-error";
-import { enforceDishClaimFields, replaceTextDeltasInUiStream } from "../../../server/dish-claims";
+import { enforceDishClaimFields, replaceTextDeltasInUiStream, toolResultFallbackReply } from "../../../server/dish-claims";
 import { approvalSessionKey } from "../../../server/chat-session";
 import {
   clarificationForFoodRequest,
@@ -43,9 +43,11 @@ import {
   preferenceMemoryInstruction,
   shouldLoadPreferenceMemory,
 } from "../../../server/preference-memory-context";
+import { createToolCallBudget } from "../../../server/tool-call-budget";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+// Vercel's generally available maximum across Hobby, Pro, and Enterprise.
+export const maxDuration = 300;
 
 function logBadRequest(reason: string): void {
   console.warn(`[api/chat] 400 ${reason}`);
@@ -69,6 +71,16 @@ function dishChoicesReply(choices: ReturnType<typeof buildDishChoices>, lead = "
 }
 
 export async function POST(request: Request): Promise<Response> {
+  const requestId = crypto.randomUUID();
+  const toolCallBudget = createToolCallBudget(6);
+  const logDisconnect = (reason: unknown) => {
+    logRedactedError(`genie chat disconnect requestId=${requestId}`, reason, [
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+      process.env.GROQ_API_KEY ?? "",
+      process.env.DATABASE_URL ?? "",
+    ]);
+  };
+  request.signal.addEventListener("abort", () => logDisconnect(request.signal.reason), { once: true });
   const token = (await cookies()).get(TOKEN_COOKIE)?.value;
   if (!token) {
     return NextResponse.json({ error: "Please log in to use chat." }, { status: 401 });
@@ -176,7 +188,7 @@ export async function POST(request: Request): Promise<Response> {
               ? {}
               : { budgetLimit: ledger.getRequestBudgetLimit()! }),
           };
-          const result = await client.callTool({ name: "add_to_cart", arguments: input });
+          const result = await toolCallBudget.run(() => client.callTool({ name: "add_to_cart", arguments: input }));
           const output = resultForActivity(result);
           activities.push({ callId: crypto.randomUUID(), name: "add_to_cart", input, output });
           const failure = activityError(output);
@@ -192,7 +204,7 @@ export async function POST(request: Request): Promise<Response> {
         ledger.recordCartChange();
         const mcp: GenieMcpClient = {
           listTools: () => client.listTools(),
-          callTool: (input) => client.callTool(input),
+          callTool: (input) => toolCallBudget.run(() => client.callTool(input)),
           close: () => client.close(),
         };
         const previewActivity = await previewAfterCartChange(ledger, mcp, activities);
@@ -229,7 +241,9 @@ export async function POST(request: Request): Promise<Response> {
       return clarificationStreamResponse(reply);
     }
 
-    const messages: ModelMessage[] = storedMessages
+    // Keep the latest six exchanges for edits and clarification context; older
+    // transcript remains persisted and available to code-side choice/memory logic.
+    const messages: ModelMessage[] = storedMessages.slice(-12)
       .filter((message) => message.content.trim().length > 0)
       .map((message) =>
       message.role === "user"
@@ -267,7 +281,7 @@ export async function POST(request: Request): Promise<Response> {
     };
     const mcp: GenieMcpClient = {
       listTools: () => client.listTools(),
-      callTool: (input) => client.callTool(input),
+      callTool: (input) => toolCallBudget.run(() => client.callTool(input)),
       close,
     };
     await client.connect(transport);
@@ -341,6 +355,7 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
     let safeAssistantText = "";
+    let assistantSaved = false;
     const tools = await createGenieTools(mcp, ledger, (activity) => {
       toolActivity.push(activity);
     }, trustedSearchFilters);
@@ -355,7 +370,32 @@ export async function POST(request: Request): Promise<Response> {
       replyStyleText: text,
       preferenceMemoryData,
       preferenceMemoryInstruction: preferenceMemoryPromptInstruction,
+      requestId,
+      onStreamFailure: async (error) => {
+        if (assistantSaved) return;
+        const dishFallback = toolResultFallbackReply(toolActivity);
+        const failedTool = toolActivity.find((activity) => activityError(activity.output));
+        const toolReason = failedTool ? activityError(failedTool.output) : null;
+        safeAssistantText = dishFallback.startsWith("Available dish options:")
+          ? `Genie could not finish its reply, but the tool results include these options:\n\n${dishFallback}`
+          : toolReason
+            ? `The tool call failed: ${toolReason}. Please try again.`
+            : "Genie could not finish its reply. Please try again.";
+        logRedactedError(`genie fallback after stream failure requestId=${requestId}`, error, [
+          token,
+          process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? "",
+          process.env.GROQ_API_KEY ?? "",
+          process.env.DATABASE_URL ?? "",
+        ]);
+        try {
+          await saveAssistantChatMessage(apiUrl, token, chatId, safeAssistantText, toolActivity);
+          assistantSaved = true;
+        } catch (saveError) {
+          logRedactedError(`persist fallback requestId=${requestId}`, saveError, [token, apiUrl]);
+        }
+      },
       onTurnFinish: async ({ text: assistantText }) => {
+        if (assistantSaved) return;
         try {
           const existingAdd = toolActivity.some((activity) => activity.name === "add_to_cart");
           const noMatchSearch = [...toolActivity].reverse().find((activity) =>
@@ -479,6 +519,7 @@ export async function POST(request: Request): Promise<Response> {
             safeAssistantText,
             toolActivity,
           );
+          assistantSaved = true;
         } catch (error) {
           logRedactedError("persist chat assistant", error, [
             token,
@@ -489,6 +530,12 @@ export async function POST(request: Request): Promise<Response> {
         }
       },
     });
+    // Start consuming now, then register the promise with Next so Vercel keeps
+    // the invocation alive after the response disconnects until onFinish saves.
+    const streamCompletion = result.consumeStream();
+    after(async () => {
+      await streamCompletion;
+    });
     const streamedResponse = result.toUIMessageStreamResponse({
       onError: (error) => isDailyQuotaError(error)
         ? dailyQuotaUserMessage()
@@ -496,14 +543,16 @@ export async function POST(request: Request): Promise<Response> {
           ? rateLimitUserMessage()
           : "Genie could not complete this request. Check the server logs.",
     });
+    const responseHeaders = new Headers(streamedResponse.headers);
+    responseHeaders.set("x-request-id", requestId);
     return new Response(
       streamedResponse.body
-        ? replaceTextDeltasInUiStream(streamedResponse.body, () => safeAssistantText)
+        ? replaceTextDeltasInUiStream(streamedResponse.body, () => safeAssistantText, logDisconnect)
         : null,
       {
       status: streamedResponse.status,
       statusText: streamedResponse.statusText,
-      headers: streamedResponse.headers,
+      headers: responseHeaders,
       },
     );
   } catch (error) {

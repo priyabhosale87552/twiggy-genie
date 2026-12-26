@@ -336,6 +336,10 @@ function ChatConversation({
   const approveButtonRef = useRef<HTMLButtonElement | null>(null);
   const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewState = useMemo(() => getChatViewState(messages), [messages]);
+  const retryText = [...messages].reverse().find((message) => message.role === "user")?.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("\n") ?? "";
   const visiblePreview = viewState.preview &&
     viewState.preview.confirmationId !== dismissedPreviewId &&
     !placedOrder
@@ -842,9 +846,18 @@ function ChatConversation({
           </p>
         )}
         {error && (
-          <p className="chat-error" role="alert">
-            Chat could not be completed. Please try sending your message again.
-          </p>
+          <div className="chat-error" role="alert">
+            <p>Chat could not be completed. Your tool results and any saved reply are still available in this chat.</p>
+            <button
+              className="button-secondary"
+              disabled={!retryText || isBusy || placingOrder || historyLoading}
+              onClick={() => {
+                clearError();
+                sendUserMessage(retryText);
+              }}
+              type="button"
+            >Retry</button>
+          </div>
         )}
       </section>
       <div className="chat-bottom">
